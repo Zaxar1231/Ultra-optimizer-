@@ -188,7 +188,7 @@ $NvMax = @(  # name, id, max-perf value, driver default value
     @('Texture filtering - Quality = High performance',     0x00CE2691, 0x14,       0),
     @('Texture filtering - Anisotropic sample optimization',0x00E73211, 1,          0),
     @('Texture filtering - Anisotropic filter optimization',0x0084CD70, 1,          0),
-    @('Vertical Sync = Force off',                          0x00A879CF, 0x08416747, 0x60925292),
+    @('Vertical Sync = Use the 3D application setting',     0x00A879CF, 0x60925292, 0x60925292),
     @('Preferred refresh rate = Highest available',         0x0064B541, 1,          0),
     @('Shader Cache = On',                                  0x00198FFF, 1,          1),
     @('Shader Cache size = Unlimited',                      0x00AC8497, 4294967295, 0x4000),
@@ -413,7 +413,8 @@ if (Use 'power.plan') {
     $P = '77777777-7777-7777-7777-777777777777'
     if (-not (powercfg /l | Select-String $P -Quiet)) { powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 $P | Out-Null }
     if (-not (powercfg /l | Select-String $P -Quiet)) { powercfg /duplicatescheme 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c $P | Out-Null }  # fallback: High performance
-    powercfg /changename $P "Ultimate Optimizer" "Atlas-based max performance (balanced on battery)"
+    $planDesc = if ($laptop) { "Fast but cool on AC (CPU may clock down), turbo kept on battery" } else { "Atlas-based max performance (balanced on battery)" }
+    powercfg /changename $P "Ultimate Optimizer" $planDesc
     foreach ($s in 'PERFBOOSTMODE','CPMINCORES','PERFEPP') { powercfg -attributes SUB_PROCESSOR $s -ATTRIB_HIDE }
     powercfg /setacvalueindex $P 0012ee47-9041-4b5d-9b77-535fba8b1442 d3d55efd-c1ff-424e-9dc3-441be7833010 0   # NVMe idle timeout
     powercfg /setacvalueindex $P 0012ee47-9041-4b5d-9b77-535fba8b1442 d639518a-e56d-4345-8af2-b9f32fb26109 0   # NVMe idle timeout secondary
@@ -425,16 +426,25 @@ if (Use 'power.plan') {
     powercfg /setacvalueindex $P 54533251-82be-4824-96c1-47b60b740d00 4d2b0152-7d5c-498b-88e2-34345392a2c5 200 # perf check interval
     powercfg /setacvalueindex $P 7516b95f-f776-4464-8c53-06167f40cc99 17aaa29b-8b43-4b94-aafe-35f64daaf1ee 0   # display dim
     powercfg /setacvalueindex $P SUB_PROCESSOR PERFBOOSTMODE 2
-    powercfg /setacvalueindex $P SUB_PROCESSOR CPMINCORES 100
-    powercfg /setacvalueindex $P SUB_PROCESSOR PERFEPP 0
-    powercfg /setacvalueindex $P SUB_PROCESSOR PROCTHROTTLEMIN 100
+    if ($laptop) {
+        # Laptops share heat pipes between CPU and GPU: a CPU pinned at 100% heats the GPU too and both
+        # throttle after 10-20 min of gaming. Let the CPU clock down when idle, keep turbo for load.
+        # CPMINCORES stays as in the base scheme. All values are rewritten on every run, so older
+        # installs (PROCTHROTTLEMIN 100 / PERFEPP 0) get these on the next optimization.
+        powercfg /setacvalueindex $P SUB_PROCESSOR PERFEPP 20
+        powercfg /setacvalueindex $P SUB_PROCESSOR PROCTHROTTLEMIN 5
+    } else {
+        powercfg /setacvalueindex $P SUB_PROCESSOR CPMINCORES 100
+        powercfg /setacvalueindex $P SUB_PROCESSOR PERFEPP 0
+        powercfg /setacvalueindex $P SUB_PROCESSOR PROCTHROTTLEMIN 100
+    }
     powercfg /setacvalueindex $P SUB_PCIEXPRESS ASPM 0
     powercfg /setacvalueindex $P SUB_SLEEP STANDBYIDLE 0
-    # --- DC (battery): sane, so a laptop doesn't die in an hour
-    powercfg /setdcvalueindex $P SUB_PROCESSOR PERFBOOSTMODE 0
+    # --- DC (battery): turbo on (efficient aggressive) and no frequency cap, so games stay playable
+    powercfg /setdcvalueindex $P SUB_PROCESSOR PERFBOOSTMODE 3
     powercfg /setdcvalueindex $P SUB_PROCESSOR PERFEPP 50
     powercfg /setdcvalueindex $P SUB_PROCESSOR PROCTHROTTLEMIN 5
-    powercfg /setdcvalueindex $P SUB_PROCESSOR PROCTHROTTLEMAX 85
+    powercfg /setdcvalueindex $P SUB_PROCESSOR PROCTHROTTLEMAX 100
     powercfg /setactive $P
     Ok "plan 'Ultimate Optimizer' active"
 }
