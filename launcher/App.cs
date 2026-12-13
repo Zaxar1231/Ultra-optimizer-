@@ -460,7 +460,7 @@ partial class MainUi
         double w = root.ActualWidth;
         E<UniformGrid>("InfoGrid").Columns = w > 1080 ? 3 : 2;
         E<UniformGrid>("ToolsGrid").Columns = w > 960 ? 2 : 1;
-        E<UniformGrid>("ProfileGrid").Columns = w > 1100 ? 4 : 2;
+        E<UniformGrid>("ProfileGrid").Columns = w > 1500 ? 5 : w > 860 ? 3 : 2;
         E<UniformGrid>("BenchGrid").Columns = w > 1080 ? 4 : 2;
         E<UniformGrid>("PingGrid").Columns = w > 1100 ? 5 : 3;
     }
@@ -1532,6 +1532,9 @@ partial class MainUi
                 Navigate("NavCustomize"); Shot(dir, "customize" + sfx);
                 Navigate("NavNetwork"); DemoNetwork(); Shot(dir, "network" + sfx);
                 Navigate("NavGames"); DemoMonitor(); Shot(dir, "games" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(760); Shot(dir, "games-report" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(1500); Shot(dir, "games-charts" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToTop();
                 E<RadioButton>("GamesTabShoot").IsChecked = true; Shot(dir, "games-shooters" + sfx);
                 E<RadioButton>("GamesTabMon").IsChecked = true;
                 Navigate("NavClean"); DemoClean("junk"); Shot(dir, "clean" + sfx);

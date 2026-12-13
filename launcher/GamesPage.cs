@@ -52,7 +52,7 @@ partial class MainUi
     // ------------------------------------------------------------------ live tiles
     Border MonTile(string key, string caption)
     {
-        var b = new Border { Style = (Style)Res("FilledCard"), Width = 160, Margin = new Thickness(0, 0, 12, 12), Padding = new Thickness(16, 14, 16, 14) };
+        var b = new Border { Style = (Style)Res("FilledCard"), Width = 150, Margin = new Thickness(0, 0, 12, 12), Padding = new Thickness(16, 14, 16, 14) };
         var sp = new StackPanel();
         var c = new TextBlock { Text = caption, FontSize = 12.5 };
         c.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
@@ -82,7 +82,7 @@ partial class MainUi
     {
         Tile("fps", N0(s.Fps), double.IsNaN(s.Fps) ? (MonitorEngine.PmReady() ? "игра не найдена" : "нет PresentMon") : "1% low " + N0(s.Low1) + " · " + Short(s.Game), false);
         Tile("cpu", double.IsNaN(s.CpuLoad) ? "—" : N0(s.CpuLoad) + "%",
-             (double.IsNaN(s.CpuClock) ? "" : s.CpuClock.ToString("0.0", CultureInfo.CurrentCulture) + " ГГц · ") + "ядро макс. " + N0(s.CpuMaxCore) + "%", false);
+             (double.IsNaN(s.CpuClock) ? "" : s.CpuClock.ToString("0.0", CultureInfo.CurrentCulture) + " ГГц · ") + "ядро " + N0(s.CpuMaxCore) + "%", false);
         Tile("cput", Deg(s.CpuTemp), s.CpuThermal ? "троттлинг!" : double.IsNaN(s.CpuTemp) ? "нужен HWiNFO" : !double.IsNaN(s.CpuPower) ? N0(s.CpuPower) + " Вт" : monitor.TempSource == "ACPI" ? "датчик ACPI, примерно" : " ",
              s.CpuThermal || s.CpuTemp >= 95);
         Tile("gpu", double.IsNaN(s.GpuLoad) ? "—" : N0(s.GpuLoad) + "%",
@@ -209,7 +209,7 @@ partial class MainUi
         sum.Children.Clear();
         Action<string, string, string> stat = (cap, val, hint) =>
         {
-            var b = new Border { Style = (Style)Res("OutlinedCard"), Width = 160, Margin = new Thickness(0, 0, 12, 12), Padding = new Thickness(16, 12, 16, 12), ToolTip = hint };
+            var b = new Border { Style = (Style)Res("OutlinedCard"), Width = 150, Margin = new Thickness(0, 0, 12, 12), Padding = new Thickness(16, 12, 16, 12), ToolTip = hint };
             var sp = new StackPanel();
             var c = new TextBlock { Text = cap, FontSize = 12.5 }; c.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
             var v = new TextBlock { Text = val, FontFamily = (FontFamily)Res("DisplayFont"), FontSize = 24, FontWeight = FontWeights.SemiBold }; v.SetResourceReference(TextBlock.ForegroundProperty, "OnSurface");
@@ -221,7 +221,7 @@ partial class MainUi
         stat("0.1% low", N0(low01), "FPS худших 0.1% кадров — одиночные фризы");
         stat("Макс. CPU", Deg(Max(samples, s => s.CpuTemp)), "Максимальная температура процессора");
         stat("Макс. GPU", Deg(Max(samples, s => s.GpuTemp)), "Максимальная температура видеокарты");
-        stat("Загрузка CPU / GPU", N0(Avg(samples, s => s.CpuLoad)) + " / " + N0(Avg(samples, s => s.GpuLoad)) + "%", "Средняя загрузка за сессию");
+        stat("CPU / GPU", N0(Avg(samples, s => s.CpuLoad)) + " / " + N0(Avg(samples, s => s.GpuLoad)) + "%", "Средняя загрузка за сессию");
 
         var diag = E<StackPanel>("MonDiag");
         diag.Children.Clear();
@@ -431,6 +431,7 @@ partial class MainUi
             l.Add(s);
             for (int f = 0; f < (int)fps; f++) frames.Add((float)(1000.0 / fps * (0.85 + rnd.NextDouble() * 0.3)));
         }
+        E<TextBlock>("CsStatus").Text = "CS2 найдена: D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg";
         monitor.TempSource = "HWiNFO"; monitor.GpuSource = "nvidia-smi"; monitor.FpsSource = "PresentMon " + MonitorEngine.PmVersion;
         FillTiles(l[300]);
         E<TextBlock>("MonSources").Text = "Источники — FPS: PresentMon " + MonitorEngine.PmVersion + ", видеокарта: nvidia-smi, температуры: HWiNFO.";
@@ -473,9 +474,8 @@ partial class MainUi
             Navigate("NavOptimize");
             Snack("Выбран профиль «Шутеры» — нажми «Оптимизировать»");
         });
-        var cfg = screenshotMode ? null : Cs2CfgDir();
+        var cfg = Cs2CfgDir();
         E<TextBlock>("CsStatus").Text = cfg != null ? "CS2 найдена: " + cfg
-            : screenshotMode ? "CS2 найдена: D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg"
             : "CS2 не найдена в библиотеках Steam — команды можно скопировать и положить в папку cfg вручную.";
 
         var video = E<StackPanel>("CsVideo");
