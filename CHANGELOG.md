@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.8.1
+
+### Новое
+- **Параметры запуска CS2 с выбором.** 9 параметров с переключателями и описанием: `-console`, `+exec autoexec`, `-fullscreen`, `-vulkan`, `-novid`, `-high`, `-allow_third_party_software`, `-sw`, `-joy`. Видно, что сейчас стоит в Steam и что из этого в CS2 не работает.
+  - **Применить автоматически:** Steam закрывается, параметры записываются в CS2 для всех аккаунтов Steam на ПК, Steam запускается снова. Твои остальные параметры остаются, устаревшие команды из CS:GO (`-tickrate`, `-threads`, `+mat_queue_mode`, `+r_dynamic` и т. п.) и опасный `-insecure` убираются. Старый файл сохраняется в `localconfig.vdf.uo-bak`.
+  - **Вручную:** открываются свойства CS2 в Steam, строка уже скопирована — остаётся вставить.
+- В `autoexec.cfg` добавлена команда Valve `engine_low_latency_sleep_after_client_tick true`.
+
 ## v3.8.0
 
 ### Новое
