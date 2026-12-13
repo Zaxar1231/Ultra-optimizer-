@@ -32,6 +32,7 @@ partial class MainUi
         E<Button>("AppsRemove").IsEnabled = false;
 
         InitClean();
+        InitGames();
 
         Click("NetPing", () => RunPing(false));
         Click("DnsTest", () => TestDns(false));

@@ -1,0 +1,632 @@
+// "Игры" page: in-game monitoring (live tiles, overlay, session charts and diagnosis) and the shooters tab (CS2 / VALORANT).
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Microsoft.Win32;
+
+partial class MainUi
+{
+    MonitorEngine monitor;
+    readonly List<MonSample> monSamples = new List<MonSample>();
+    readonly Dictionary<string, TextBlock[]> monTiles = new Dictionary<string, TextBlock[]>();
+    GameOverlay overlay;
+    bool monStarting;
+
+    void InitGames()
+    {
+        var tabs = new[] { new[] { "GamesTabMon", "GamesMonPanel" }, new[] { "GamesTabShoot", "GamesShootPanel" } };
+        foreach (var t in tabs)
+        {
+            string panel = t[1];
+            E<RadioButton>(t[0]).Checked += delegate { foreach (var x in tabs) E<FrameworkElement>(x[1]).Visibility = x[1] == panel ? Visibility.Visible : Visibility.Collapsed; };
+        }
+
+        monitor = new MonitorEngine();
+        monitor.Sampled += s => root.Dispatcher.BeginInvoke((Action)(() => OnMonSample(s)));
+        var tiles = E<WrapPanel>("MonTiles");
+        foreach (var t in new[] { new[] { "fps", "FPS" }, new[] { "cpu", "Процессор" }, new[] { "cput", "Температура CPU" },
+                                  new[] { "gpu", "Видеокарта" }, new[] { "gput", "Температура GPU" }, new[] { "ram", "Память" } })
+            tiles.Children.Add(MonTile(t[0], t[1]));
+        ClearTiles();
+        E<TextBlock>("MonSources").Text = MonitorEngine.PmReady() ? "" :
+            "При первом запуске скачаем PresentMon от Intel (1 МБ, открытый код) — он считает FPS по событиям Windows, ничего не внедряя в игру. Безопасно для VAC, Vanguard и FACEIT.";
+        Click("MonStart", StartMonitor);
+        Click("MonStop", () => StopMonitor(true));
+        Click("MonFolder", () => { Directory.CreateDirectory(MonitorEngine.SessionDir); OpenFolder(MonitorEngine.SessionDir); });
+        E<CheckBox>("MonOverlay").Checked += delegate { if (monitor.Running) ShowOverlay(true); };
+        E<CheckBox>("MonOverlay").Unchecked += delegate { ShowOverlay(false); };
+
+        InitShooters();
+    }
+
+    // ------------------------------------------------------------------ live tiles
+    Border MonTile(string key, string caption)
+    {
+        var b = new Border { Style = (Style)Res("FilledCard"), Width = 160, Margin = new Thickness(0, 0, 12, 12), Padding = new Thickness(16, 14, 16, 14) };
+        var sp = new StackPanel();
+        var c = new TextBlock { Text = caption, FontSize = 12.5 };
+        c.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+        var v = new TextBlock { FontFamily = (FontFamily)Res("DisplayFont"), FontSize = 30, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 0) };
+        v.SetResourceReference(TextBlock.ForegroundProperty, "OnSurface");
+        var sub = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+        sub.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+        sp.Children.Add(c); sp.Children.Add(v); sp.Children.Add(sub);
+        b.Child = sp;
+        monTiles[key] = new[] { v, sub };
+        return b;
+    }
+
+    void Tile(string key, string value, string sub, bool hot)
+    {
+        var t = monTiles[key];
+        t[0].Text = value; t[1].Text = sub;
+        t[0].SetResourceReference(TextBlock.ForegroundProperty, hot ? "Error" : "OnSurface");
+    }
+
+    void ClearTiles() { foreach (var k in monTiles.Keys.ToList()) Tile(k, "—", " ", false); }
+
+    static string N0(double v) { return double.IsNaN(v) ? "—" : Math.Round(v).ToString("0", CultureInfo.CurrentCulture); }
+    static string Deg(double v) { return double.IsNaN(v) ? "—" : Math.Round(v) + " °C"; }
+
+    void FillTiles(MonSample s)
+    {
+        Tile("fps", N0(s.Fps), double.IsNaN(s.Fps) ? (MonitorEngine.PmReady() ? "игра не найдена" : "нет PresentMon") : "1% low " + N0(s.Low1) + " · " + Short(s.Game), false);
+        Tile("cpu", double.IsNaN(s.CpuLoad) ? "—" : N0(s.CpuLoad) + "%",
+             (double.IsNaN(s.CpuClock) ? "" : s.CpuClock.ToString("0.0", CultureInfo.CurrentCulture) + " ГГц · ") + "ядро макс. " + N0(s.CpuMaxCore) + "%", false);
+        Tile("cput", Deg(s.CpuTemp), s.CpuThermal ? "троттлинг!" : double.IsNaN(s.CpuTemp) ? "нужен HWiNFO" : !double.IsNaN(s.CpuPower) ? N0(s.CpuPower) + " Вт" : monitor.TempSource == "ACPI" ? "датчик ACPI, примерно" : " ",
+             s.CpuThermal || s.CpuTemp >= 95);
+        Tile("gpu", double.IsNaN(s.GpuLoad) ? "—" : N0(s.GpuLoad) + "%",
+             (double.IsNaN(s.GpuClock) ? "" : N0(s.GpuClock) + " МГц") + (double.IsNaN(s.GpuPower) ? "" : " · " + N0(s.GpuPower) + " Вт") + (s.GpuPowerCap ? " · лимит" : ""), false);
+        Tile("gput", Deg(s.GpuTemp), s.GpuThermal ? "троттлинг!" : " ", s.GpuThermal || s.GpuTemp >= 87);
+        double total = Benchmark.TotalRamGb();
+        Tile("ram", double.IsNaN(s.RamUsed) ? "—" : s.RamUsed.ToString("0.0", CultureInfo.CurrentCulture) + " ГБ", "из " + Math.Round(total) + " ГБ", s.RamUsed > total * 0.9);
+    }
+
+    static string Short(string game)
+    {
+        if (string.IsNullOrEmpty(game)) return "";
+        return game.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? game.Substring(0, game.Length - 4) : game;
+    }
+
+    // ------------------------------------------------------------------ start / stop
+    void StartMonitor()
+    {
+        if (monitor.Running || monStarting) return;
+        if (!MonitorEngine.PmReady())
+        {
+            monStarting = true;
+            E<TextBlock>("MonSources").Text = "Скачиваю PresentMon…";
+            Background<bool>(false, () => { MonitorEngine.DownloadPm(null); return true; }, (ok, ex) =>
+            {
+                monStarting = false;
+                if (ex != null) Snack("PresentMon не скачался (" + ex.Message + ") — FPS не будет, остальное пишем");
+                BeginMonitor();
+            });
+            return;
+        }
+        BeginMonitor();
+    }
+
+    void BeginMonitor()
+    {
+        monSamples.Clear();
+        ClearTiles();
+        E<StackPanel>("MonResult").Visibility = Visibility.Collapsed;
+        monitor.Start();
+        E<Button>("MonStart").Visibility = Visibility.Collapsed;
+        E<Button>("MonStop").Visibility = Visibility.Visible;
+        E<TextBlock>("MonTitle").Text = "Идёт запись · 0:00";
+        E<TextBlock>("MonText").Text = "Запусти игру и играй как обычно — окно можно свернуть. FPS считается для игры, которая сейчас на переднем плане. Оверлей виден в оконном и полноэкранном-без-рамки режимах; в эксклюзивном полноэкранном Windows его прячет — запись при этом всё равно идёт.";
+        if (E<CheckBox>("MonOverlay").IsChecked == true) ShowOverlay(true);
+        UpdateSources();
+    }
+
+    void UpdateSources()
+    {
+        var parts = new List<string>();
+        parts.Add("FPS: " + (monitor.FpsSource != "" ? monitor.FpsSource : "нет"));
+        parts.Add("видеокарта: " + (monitor.GpuSource != "" ? monitor.GpuSource : "нет данных"));
+        parts.Add("температуры: " + (monitor.TempSource == "HWiNFO" ? "HWiNFO" : monitor.TempSource == "ACPI" ? "датчик ACPI (примерно)" : "только GPU NVIDIA"));
+        string text = "Источники — " + string.Join(", ", parts) + ".";
+        if (monitor.TempSource != "HWiNFO")
+            text += " Для точной температуры процессора запусти HWiNFO (Настройки → «Shared Memory Support») — подхватим автоматически.";
+        if (monitor.Error != null) text += " " + monitor.Error;
+        E<TextBlock>("MonSources").Text = text;
+    }
+
+    void OnMonSample(MonSample s)
+    {
+        if (!monitor.Running) return;
+        monSamples.Add(s);
+        FillTiles(s);
+        if (overlay != null) overlay.Update(s);
+        var t = TimeSpan.FromSeconds(s.T);
+        E<TextBlock>("MonTitle").Text = "Идёт запись · " + (int)t.TotalMinutes + ":" + t.Seconds.ToString("00") + (string.IsNullOrEmpty(s.Game) ? "" : " · " + Short(s.Game));
+        if (monSamples.Count % 5 == 1) UpdateSources();
+    }
+
+    void StopMonitor(bool show)
+    {
+        if (!monitor.Running) return;
+        monitor.Stop();
+        ShowOverlay(false);
+        E<Button>("MonStart").Visibility = Visibility.Visible;
+        E<Button>("MonStop").Visibility = Visibility.Collapsed;
+        E<TextBlock>("MonTitle").Text = "Запусти запись и играй";
+        E<TextBlock>("MonText").Text = "Каждую секунду пишем FPS, загрузку и частоты процессора и видеокарты, температуры. После игры покажем графики и объясним, отчего были просадки.";
+        if (!show) return;
+        string file = null;
+        try { if (monSamples.Count > 0) file = MonitorEngine.SaveCsv(monSamples); } catch { }
+        ShowMonResult(monSamples, monitor.FrameTimes.ToArray(), file);
+    }
+
+    /// Called when the window closes.
+    void ShutdownMonitor() { try { if (monitor != null) StopMonitor(false); } catch { } }
+
+    void ShowOverlay(bool on)
+    {
+        if (on && overlay == null && !screenshotMode) { overlay = new GameOverlay(); overlay.Show(); }
+        else if (!on && overlay != null) { overlay.Close(); overlay = null; }
+    }
+
+    // ------------------------------------------------------------------ results
+    static double Pct(float[] sorted, double p) { return sorted.Length == 0 ? double.NaN : sorted[Math.Min(sorted.Length - 1, (int)(sorted.Length * p))]; }
+
+    static double Avg(IEnumerable<MonSample> l, Func<MonSample, double> f)
+    {
+        var v = l.Select(f).Where(x => !double.IsNaN(x)).ToList();
+        return v.Count > 0 ? v.Average() : double.NaN;
+    }
+
+    static double Max(IEnumerable<MonSample> l, Func<MonSample, double> f)
+    {
+        var v = l.Select(f).Where(x => !double.IsNaN(x)).ToList();
+        return v.Count > 0 ? v.Max() : double.NaN;
+    }
+
+    void ShowMonResult(List<MonSample> samples, float[] frames, string file)
+    {
+        E<StackPanel>("MonResult").Visibility = Visibility.Visible;
+        var sorted = (float[])frames.Clone();
+        Array.Sort(sorted);
+        double avgFps = sorted.Length > 0 ? 1000.0 / sorted.Average(x => (double)x) : double.NaN;
+        double low1 = 1000.0 / Pct(sorted, 0.99), low01 = 1000.0 / Pct(sorted, 0.999);
+        var game = samples.Where(s => !string.IsNullOrEmpty(s.Game)).GroupBy(s => s.Game).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
+        var t = TimeSpan.FromSeconds(samples.Count);
+        E<TextBlock>("MonResultTitle").Text = "Итоги сессии · " + (int)t.TotalMinutes + " мин " + t.Seconds + " с" + (game != null ? " · " + Short(game) : "");
+
+        var sum = E<WrapPanel>("MonSummary");
+        sum.Children.Clear();
+        Action<string, string, string> stat = (cap, val, hint) =>
+        {
+            var b = new Border { Style = (Style)Res("OutlinedCard"), Width = 160, Margin = new Thickness(0, 0, 12, 12), Padding = new Thickness(16, 12, 16, 12), ToolTip = hint };
+            var sp = new StackPanel();
+            var c = new TextBlock { Text = cap, FontSize = 12.5 }; c.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+            var v = new TextBlock { Text = val, FontFamily = (FontFamily)Res("DisplayFont"), FontSize = 24, FontWeight = FontWeights.SemiBold }; v.SetResourceReference(TextBlock.ForegroundProperty, "OnSurface");
+            sp.Children.Add(c); sp.Children.Add(v); b.Child = sp;
+            sum.Children.Add(b);
+        };
+        stat("Средний FPS", N0(avgFps), "Среднее по всем кадрам игры");
+        stat("1% low", N0(low1), "FPS худшего 1% кадров — насколько ощутимы просадки");
+        stat("0.1% low", N0(low01), "FPS худших 0.1% кадров — одиночные фризы");
+        stat("Макс. CPU", Deg(Max(samples, s => s.CpuTemp)), "Максимальная температура процессора");
+        stat("Макс. GPU", Deg(Max(samples, s => s.GpuTemp)), "Максимальная температура видеокарты");
+        stat("Загрузка CPU / GPU", N0(Avg(samples, s => s.CpuLoad)) + " / " + N0(Avg(samples, s => s.GpuLoad)) + "%", "Средняя загрузка за сессию");
+
+        var diag = E<StackPanel>("MonDiag");
+        diag.Children.Clear();
+        foreach (var d in Diagnose(samples, sorted, avgFps, low1)) diag.Children.Add(InfoRow(d[0], d[1], d[2], d[3]));
+        if (file != null)
+            diag.Children.Add(InfoRow("\uE8A5", "Запись сохранена", file + " — открывается в Excel (разделитель «;»).", null));
+        FixFirstDivider(diag);
+
+        var charts = E<StackPanel>("MonCharts");
+        charts.Children.Clear();
+        charts.Children.Add(Chart("FPS", new[] { "FPS" }, new[] { "Primary" }, new[] { samples.Select(s => s.Fps).ToArray() }, 0, double.NaN, ""));
+        charts.Children.Add(Chart("Загрузка", new[] { "CPU", "самое загруженное ядро", "GPU" }, new[] { "Primary", "OutlineVariant", "Tertiary" },
+            new[] { samples.Select(s => s.CpuLoad).ToArray(), samples.Select(s => s.CpuMaxCore).ToArray(), samples.Select(s => s.GpuLoad).ToArray() }, 0, 100, "%"));
+        charts.Children.Add(Chart("Температуры", new[] { "CPU", "GPU" }, new[] { "Primary", "Tertiary" },
+            new[] { samples.Select(s => s.CpuTemp).ToArray(), samples.Select(s => s.GpuTemp).ToArray() }, 30, double.NaN, " °C"));
+        charts.Children.Add(Chart("Частоты", new[] { "CPU, ГГц ×1000", "GPU, МГц" }, new[] { "Primary", "Tertiary" },
+            new[] { samples.Select(s => s.CpuClock * 1000).ToArray(), samples.Select(s => s.GpuClock).ToArray() }, 0, double.NaN, ""));
+    }
+
+    /// {glyph, title, text, severity: "bad" | "ok" | null}
+    List<string[]> Diagnose(List<MonSample> samples, float[] sortedFrames, double avgFps, double low1)
+    {
+        var r = new List<string[]>();
+        var withFps = samples.Where(s => !double.IsNaN(s.Fps)).ToList();
+        if (withFps.Count < 5)
+        {
+            r.Add(new[] { "\uE7BA", "Игра не попала в запись",
+                MonitorEngine.PmReady() ? "За сессию почти не было кадров от игр. Запусти запись, затем игру, и сыграй хотя бы минуту. Если игра шла, а FPS пустой — перезапусти программу от имени администратора."
+                                        : "PresentMon не скачался, поэтому FPS не считался. Проверь интернет и запусти запись снова.", "bad" });
+        }
+        double median = withFps.Count > 0 ? withFps.Select(s => s.Fps).OrderBy(x => x).ElementAt(withFps.Count / 2) : double.NaN;
+        var low = withFps.Where(s => s.Fps < median * 0.7).ToList();
+
+        double cpuT = Max(samples, s => s.CpuTemp), gpuT = Max(samples, s => s.GpuTemp);
+        int cpuThr = samples.Count(s => s.CpuThermal), gpuThr = samples.Count(s => s.GpuThermal);
+        if (cpuThr > 0 || cpuT >= 95)
+            r.Add(new[] { "\uE9CA", "Процессор перегревается" + (double.IsNaN(cpuT) ? "" : " — до " + Math.Round(cpuT) + " °C"),
+                "Он сбрасывает частоту, чтобы не сгореть (" + (cpuThr > 0 ? "троттлинг " + cpuThr + " с" : "95 °C и выше — предел") + "). Это главная причина просадок на ноутбуках: почисти систему охлаждения, поставь подставку, в утилите производителя выбери режим «Производительность», попробуй андервольт (ThrottleStop / утилита производителя).", "bad" });
+        else if (!double.IsNaN(cpuT))
+            r.Add(new[] { "\uE9CA", "Температура процессора в норме — до " + Math.Round(cpuT) + " °C", "Перегрева нет, частота не сбрасывалась из-за температуры.", "ok" });
+        if (gpuThr > 0 || gpuT >= 87)
+            r.Add(new[] { "\uE9CA", "Видеокарта перегревается" + (double.IsNaN(gpuT) ? "" : " — до " + Math.Round(gpuT) + " °C"),
+                "Видеокарта снижает частоту из-за температуры" + (gpuThr > 0 ? " (" + gpuThr + " с)" : "") + ". Почисти охлаждение, подними обороты вентиляторов или ограничь FPS — она будет меньше греться.", "bad" });
+        else if (!double.IsNaN(gpuT))
+            r.Add(new[] { "\uE9CA", "Температура видеокарты в норме — до " + Math.Round(gpuT) + " °C", "Перегрева видеокарты нет.", "ok" });
+
+        // game on the integrated GPU: NVIDIA idles while the game renders
+        var nvIdle = withFps.Where(s => !double.IsNaN(s.GpuClock) && !double.IsNaN(s.GpuLoad)).ToList();
+        if (monitor.GpuSource == "nvidia-smi" && nvIdle.Count >= 10 && nvIdle.Average(s => s.GpuLoad) < 12 && avgFps < 400)
+            r.Add(new[] { "\uE7F4", "Похоже, игра идёт на встроенной видеокарте",
+                "Видеокарта NVIDIA почти не загружена (" + N0(nvIdle.Average(s => s.GpuLoad)) + "%), хотя игра работает. Включи твик «CS2 и VALORANT: дискретная видеокарта» (профиль «Шутеры») или Параметры → Дисплей → Графика → выбери игру → «Высокая производительность». Если в ноутбуке есть MUX-переключатель (режим «Только дискретная графика» в утилите производителя) — включи его.", "bad" });
+
+        if (low.Count >= 3)
+        {
+            double gpu = Avg(low, s => s.GpuLoad), core = Avg(low, s => s.CpuMaxCore), cpu = Avg(low, s => s.CpuLoad);
+            double clkLow = Avg(low, s => s.CpuClock), clkAll = Avg(withFps, s => s.CpuClock);
+            int capped = low.Count(s => s.GpuPowerCap);
+            string head = "Просадки: " + low.Count + " с из " + withFps.Count + " с FPS ниже " + N0(median * 0.7) + " (обычно " + N0(median) + ")";
+            if (gpu >= 90)
+                r.Add(new[] { "\uE7F8", head + " — упор в видеокарту",
+                    "В эти секунды видеокарта загружена на " + N0(gpu) + "%" + (capped > low.Count / 2 ? " и упирается в лимит мощности (обычно для ноутбуков)" : "") + ". Снизь тени, сглаживание и разрешение, включи NVIDIA Reflex. Процессор тут не виноват.", "bad" });
+            else if (core >= 88 || cpu >= 85)
+                r.Add(new[] { "\uE950", head + " — упор в процессор",
+                    "Видеокарта загружена лишь на " + N0(gpu) + "%, а самое загруженное ядро процессора — на " + N0(core) + "%: игра ждёт процессор. Закрой браузер и фоновые программы, проверь, что ноутбук на зарядке и в режиме «Производительность». Для CS2: две одинаковые планки памяти в двухканале дают заметный прирост 1% low.", "bad" });
+            else if (!double.IsNaN(clkLow) && !double.IsNaN(clkAll) && clkLow < clkAll * 0.8)
+                r.Add(new[] { "\uE945", head + " — процессор сбрасывает частоту",
+                    "Во время просадок частота процессора падала до " + clkLow.ToString("0.0", CultureInfo.CurrentCulture) + " ГГц (в среднем " + clkAll.ToString("0.0", CultureInfo.CurrentCulture) + "). Причины: лимит мощности ноутбука, работа от батареи, энергосберегающий режим в утилите производителя, перегрев.", "bad" });
+            else
+                r.Add(new[] { "\uE916", head + " — ни процессор, ни видеокарта не загружены",
+                    "Такие провалы обычно дают подгрузка шейдеров и карты (первые матчи после обновления), фоновые программы (браузер с видео, антивирус, обновления), оверлеи или нехватка памяти. Подожди, пока кэш шейдеров соберётся, закрой лишнее.", "bad" });
+        }
+        else if (withFps.Count >= 5)
+            r.Add(new[] { "\uE73E", "FPS ровный — средний " + N0(avgFps) + ", 1% low " + N0(low1), "Серьёзных провалов нет.", "ok" });
+
+        // single-frame stutters: frames over 2.5x the median frame time
+        if (sortedFrames.Length > 500)
+        {
+            double medMs = sortedFrames[sortedFrames.Length / 2];
+            int spikes = sortedFrames.Count(x => x > Math.Max(medMs * 2.5, 20));
+            double perMin = spikes / Math.Max(1.0, withFps.Count / 60.0);
+            if (perMin >= 6)
+                r.Add(new[] { "\uE916", "Статтеры: " + Math.Round(perMin) + " рывков в минуту",
+                    "Отдельные кадры длиннее " + Math.Round(Math.Max(medMs * 2.5, 20)) + " мс. Помогает ограничение FPS чуть ниже того, что ПК держит стабильно (в CS2 — fps_max), выключенные оверлеи Discord / Steam / NVIDIA и запуск игры с SSD.", "bad" });
+        }
+        double total = Benchmark.TotalRamGb(), ram = Max(samples, s => s.RamUsed);
+        if (!double.IsNaN(ram) && ram > total * 0.9)
+            r.Add(new[] { "\uE964", "Память почти закончилась — " + ram.ToString("0.0", CultureInfo.CurrentCulture) + " из " + Math.Round(total) + " ГБ",
+                "Windows начинает сбрасывать данные на диск, отсюда фризы. Закрой браузер и лишние программы перед игрой.", "bad" });
+        return r;
+    }
+
+    FrameworkElement InfoRow(string glyph, string title, string text, string severity)
+    {
+        var row = ListRow(null, glyph, title, null, null,
+            severity == "bad" ? "важно" : severity == "ok" ? "норма" : null,
+            severity == "bad" ? "ErrorContainer" : "SuccessContainer", severity == "bad" ? "OnErrorContainer" : "OnSuccessContainer", null);
+        var sp = FindTextHost(row);
+        if (sp != null && !string.IsNullOrEmpty(text))
+        {
+            var tb = new TextBlock { Text = text, FontSize = 12.5, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap, LineHeight = 18 };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+            sp.Children.Add(tb);
+        }
+        return row;
+    }
+
+    /// The title column of a ListRow: wrap(StackPanel) -> Grid -> StackPanel in column 1.
+    static StackPanel FindTextHost(FrameworkElement row)
+    {
+        var wrap = row as StackPanel;
+        if (wrap == null) return null;
+        foreach (var g in wrap.Children.OfType<Grid>())
+            foreach (var sp in g.Children.OfType<StackPanel>()) if (Grid.GetColumn(sp) == 1) return sp;
+        return null;
+    }
+
+    // ------------------------------------------------------------------ charts
+    FrameworkElement Chart(string title, string[] names, string[] colors, double[][] series, double min, double max, string unit)
+    {
+        var card = new Border { Style = (Style)Res("OutlinedCard"), Margin = new Thickness(0, 0, 0, 12) };
+        var sp = new StackPanel();
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var legend = new StackPanel { Orientation = Orientation.Horizontal };
+        DockPanel.SetDock(legend, Dock.Right);
+        for (int i = 0; i < names.Length; i++)
+        {
+            var dot = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), Margin = new Thickness(14, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(Border.BackgroundProperty, colors[i]);
+            var n = new TextBlock { Text = names[i], FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+            n.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+            legend.Children.Add(dot); legend.Children.Add(n);
+        }
+        head.Children.Add(legend);
+        var tt = new TextBlock { Text = title, FontSize = 15 };
+        tt.SetResourceReference(TextBlock.ForegroundProperty, "OnSurface");
+        head.Children.Add(tt);
+        sp.Children.Add(head);
+
+        double hi = max;
+        if (double.IsNaN(hi))
+        {
+            var all = series.SelectMany(x => x).Where(x => !double.IsNaN(x)).ToList();
+            hi = all.Count > 0 ? all.Max() * 1.1 : 100;
+            if (hi <= min) hi = min + 10;
+        }
+        var canvas = new Canvas { Height = 140, ClipToBounds = true, Background = Brushes.Transparent };
+        var top = new TextBlock { FontSize = 11, Text = Math.Round(hi) + unit };
+        top.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+        var bottom = new TextBlock { FontSize = 11, Text = Math.Round(min) + unit };
+        bottom.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+        double lo = min;
+        canvas.SizeChanged += delegate
+        {
+            canvas.Children.Clear();
+            double w = canvas.ActualWidth, h = canvas.ActualHeight;
+            if (w <= 0) return;
+            for (int g = 0; g <= 4; g++)
+            {
+                var line = new System.Windows.Shapes.Rectangle { Width = w, Height = 1, Opacity = g == 4 ? 1 : 0.5 };
+                line.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "OutlineVariant");
+                Canvas.SetTop(line, Math.Round(h * g / 4)); canvas.Children.Add(line);
+            }
+            for (int i = series.Length - 1; i >= 0; i--)
+            {
+                var d = series[i];
+                if (d.Length < 2) continue;
+                System.Windows.Shapes.Polyline pl = null;
+                for (int k = 0; k < d.Length; k++)
+                {
+                    if (double.IsNaN(d[k])) { pl = null; continue; }
+                    if (pl == null)
+                    {
+                        pl = new System.Windows.Shapes.Polyline { StrokeThickness = i == 0 ? 2 : 1.6, StrokeLineJoin = PenLineJoin.Round };
+                        pl.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, colors[i]);
+                        canvas.Children.Add(pl);
+                    }
+                    double y = h - (Math.Max(lo, Math.Min(hi, d[k])) - lo) / (hi - lo) * (h - 2) - 1;
+                    pl.Points.Add(new Point(w * k / (d.Length - 1), y));
+                }
+            }
+            Canvas.SetLeft(top, 4); Canvas.SetTop(top, 2); canvas.Children.Add(top);
+            Canvas.SetLeft(bottom, 4); Canvas.SetTop(bottom, h - 16); canvas.Children.Add(bottom);
+        };
+        sp.Children.Add(canvas);
+        card.Child = sp;
+        return card;
+    }
+
+    // ------------------------------------------------------------------ demo (screenshots)
+    void DemoMonitor()
+    {
+        var rnd = new Random(7);
+        var l = new List<MonSample>();
+        var frames = new List<float>();
+        for (int i = 0; i < 600; i++)
+        {
+            bool dip = (i > 380 && i < 400) || (i > 520 && i < 532);
+            double fps = dip ? 70 + rnd.NextDouble() * 25 : 195 + rnd.NextDouble() * 30;
+            double temp = Math.Min(97, 72 + i * 0.045 + rnd.NextDouble() * 3);
+            var s = new MonSample
+            {
+                T = i, Game = "cs2.exe", Fps = fps, Low1 = fps * 0.7, CpuLoad = 38 + rnd.NextDouble() * 10, CpuMaxCore = 70 + rnd.NextDouble() * 15,
+                CpuClock = dip ? 2.6 + rnd.NextDouble() * 0.2 : 4.2 + rnd.NextDouble() * 0.3, CpuTemp = dip ? 97 : temp, CpuPower = dip ? 35 : 60,
+                GpuLoad = dip ? 45 : 78 + rnd.NextDouble() * 12, GpuClock = 1700 + rnd.Next(80), GpuTemp = 68 + i * 0.01 + rnd.NextDouble() * 2, GpuPower = 95,
+                RamUsed = 11.4 + rnd.NextDouble() * 0.4, CpuThermal = dip
+            };
+            l.Add(s);
+            for (int f = 0; f < (int)fps; f++) frames.Add((float)(1000.0 / fps * (0.85 + rnd.NextDouble() * 0.3)));
+        }
+        monitor.TempSource = "HWiNFO"; monitor.GpuSource = "nvidia-smi"; monitor.FpsSource = "PresentMon " + MonitorEngine.PmVersion;
+        FillTiles(l[300]);
+        E<TextBlock>("MonSources").Text = "Источники — FPS: PresentMon " + MonitorEngine.PmVersion + ", видеокарта: nvidia-smi, температуры: HWiNFO.";
+        ShowMonResult(l, frames.ToArray(), Path.Combine(MonitorEngine.SessionDir, "session-20261213-214500.csv"));
+    }
+
+    // ================================================================== shooters tab
+    const string CsLaunchOptions = "-console +exec autoexec";
+
+    static readonly string CsAutoexec = string.Join("\r\n", new[]
+    {
+        "// Ultimate Optimizer: autoexec.cfg для CS2",
+        "// Подключается параметром запуска +exec autoexec",
+        "",
+        "// --- FPS ---",
+        "fps_max 0          // без лимита. Если FPS скачет (200 -> 60), поставь лимит, который ПК держит",
+        "                   // почти всегда, например fps_max 165: ровные кадры важнее пиковых цифр",
+        "fps_max_ui 120     // лимит FPS в меню: видеокарта не греется зря",
+        "cl_showfps 1       // счётчик FPS в углу (0 - выключить)",
+        "",
+        "// --- сеть ---",
+        "rate 786432        // максимальная полоса, как «Без ограничений» в настройках",
+        "",
+        "echo \"Ultimate Optimizer: autoexec загружен\""
+    }) + "\r\n";
+
+    void InitShooters()
+    {
+        E<TextBox>("CsLaunch").Text = CsLaunchOptions;
+        E<TextBox>("CsCfg").Text = CsAutoexec;
+        Click("CsCopyLaunch", () => Copy(CsLaunchOptions, "Параметры запуска скопированы — вставь их в Steam"));
+        Click("CsCopyCfg", () => Copy(CsAutoexec, "autoexec.cfg скопирован"));
+        Click("CsWrite", WriteAutoexec);
+        Click("CsOpenCfg", () => { var d = Cs2CfgDir(); if (d != null) OpenFolder(d); else Snack("CS2 не найдена в библиотеках Steam"); });
+        Click("ShootProfile", () =>
+        {
+            var p = catalog.Profiles.FirstOrDefault(x => x.Id == "shooters");
+            if (p == null) return;
+            ApplySelection(catalog.ForProfile(p, lowRam));
+            Navigate("NavOptimize");
+            Snack("Выбран профиль «Шутеры» — нажми «Оптимизировать»");
+        });
+        var cfg = screenshotMode ? null : Cs2CfgDir();
+        E<TextBlock>("CsStatus").Text = cfg != null ? "CS2 найдена: " + cfg
+            : screenshotMode ? "CS2 найдена: D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg"
+            : "CS2 не найдена в библиотеках Steam — команды можно скопировать и положить в папку cfg вручную.";
+
+        var video = E<StackPanel>("CsVideo");
+        foreach (var r in new[]
+        {
+            new[] { "Режим отображения", "Полноэкранный", "Самая низкая задержка. Оверлей мониторинга в нём не виден — смотри FPS через cl_showfps или запись." },
+            new[] { "Вертикальная синхронизация", "Выключена", "V-Sync добавляет задержку. С монитором G-Sync / FreeSync ограничь FPS на 3 ниже частоты монитора." },
+            new[] { "NVIDIA Reflex", "Включено", "Меньше задержка ввода. «Включено + форсаж» держит частоты видеокарты выше — на ноутбуке это лишний нагрев." },
+            new[] { "Сглаживание", "CMAA2 или 2x MSAA", "4x и 8x MSAA заметно снижают FPS на средних видеокартах." },
+            new[] { "Качество глобальных теней", "Высокое", "Видно тени соперников за углом. Если FPS не хватает — Среднее." },
+            new[] { "Динамические тени", "Только важные", "Меньше теней от гранат и эффектов — плюс к FPS, тени игроков остаются." },
+            new[] { "Модели, шейдеры, частицы", "Низкое", "Почти не влияет на видимость, но разгружает видеокарту." },
+            new[] { "Фильтрация текстур", "Анизотропная 4x", "Практически бесплатно для FPS, а текстуры вдали чётче." },
+            new[] { "Затенение (Ambient Occlusion)", "Выключено", "Красиво, но стоит FPS и ничего не даёт в игре." },
+            new[] { "HDR", "Производительность", "Режим «Качество» тяжелее для видеокарты." },
+            new[] { "FidelityFX Super Resolution", "Выключено", "Мыльная картинка. Только на очень слабой видеокарте — «Качество»." },
+            new[] { "Повышенный контраст игроков", "Включено", "Соперников лучше видно на фоне карты, FPS теряется совсем немного." },
+        }) video.Children.Add(SettingRow(r[0], r[1], r[2]));
+        FixFirstDivider(video);
+
+        var valo = E<StackPanel>("ValoList");
+        foreach (var r in new[]
+        {
+            new[] { "Консольных команд нет", "Только меню", "В VALORANT у игроков нет консоли, всё настраивается в меню «Видео» и «Управление». Античит Vanguard оптимизатор не трогает." },
+            new[] { "Многопоточный рендеринг", "Включено", "Главная настройка для FPS на процессорах с 4+ ядрами." },
+            new[] { "Ограничение FPS", "В меню 60–120, в игре — стабильное значение", "«Ограничивать FPS всегда» на уровне, который ПК держит почти всегда — меньше рывков." },
+            new[] { "NVIDIA Reflex", "Включено", "«Включено + форсаж» — если видеокарта не загружена на 100% (упор в процессор)." },
+            new[] { "Материалы, текстуры, детали, интерфейс", "Низкое", "Для соревновательной игры высокое качество не нужно." },
+            new[] { "Виньетка, V-Sync, улучшение чёткости, блум, искажения, тени", "Выключено", "Всё это стоит FPS или добавляет задержку." },
+            new[] { "Сглаживание / анизотропная фильтрация", "MSAA 2x / 4x", "Баланс между чёткостью и FPS." },
+            new[] { "Буфер необработанного ввода", "Включено", "Меньше задержка мыши с частотой опроса 1000 Гц и выше." },
+        }) valo.Children.Add(SettingRow(r[0], r[1], r[2]));
+        FixFirstDivider(valo);
+
+        var tips = E<StackPanel>("StutterList");
+        foreach (var r in new[]
+        {
+            new[] { "\uE9D9", "Запиши сессию на вкладке «Мониторинг»", "Разбор покажет причину: перегрев, упор в процессор или видеокарту, игра на встроенной графике, фоновые фризы." },
+            new[] { "\uE83F", "Ноутбук: зарядка и режим производительности", "От батареи и в тихом режиме процессор и видеокарта урезают мощность в разы. Если есть MUX-переключатель — режим «Только дискретная графика»." },
+            new[] { "\uE964", "Две одинаковые планки памяти", "Комплект 16 + 8 ГБ работает в двухканале лишь частично — в CS2 это заметно по 1% low. Лучше 2 × 8 или 2 × 16." },
+            new[] { "\uE7F8", "Кэш шейдеров", "Первые матчи после обновления драйвера или игры дёргаются, пока собирается кэш. Профиль NVIDIA оптимизатора снимает лимит кэша." },
+            new[] { "\uE8A7", "Оверлеи и фоновые программы", "Выключи оверлеи Discord, Steam и NVIDIA, закрой браузер с видео. Запись Game DVR уже выключена твиком." },
+            new[] { "\uE916", "Ограничь FPS", "Ровные 1% low важнее средних цифр: лимит чуть ниже того, что ПК держит стабильно, убирает рывки и снижает нагрев." },
+        }) tips.Children.Add(InfoRow(r[0], r[1], r[2], null));
+        FixFirstDivider(tips);
+    }
+
+    FrameworkElement SettingRow(string name, string value, string why)
+    {
+        var right = new TextBlock { Text = value, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 4, 0),
+                                    TextAlignment = TextAlignment.Right, MaxWidth = 260, TextWrapping = TextWrapping.Wrap };
+        right.SetResourceReference(TextBlock.ForegroundProperty, "Primary");
+        var row = ListRow(null, "\uE713", name, null, null, null, null, null, right);
+        var sp = FindTextHost(row);
+        if (sp != null)
+        {
+            var tb = new TextBlock { Text = why, FontSize = 12.5, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap, LineHeight = 18 };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+            sp.Children.Add(tb);
+        }
+        return row;
+    }
+
+    void Copy(string text, string done)
+    {
+        try { Clipboard.SetText(text); Snack(done); } catch { Snack("Не удалось скопировать — буфер обмена занят"); }
+    }
+
+    /// game\csgo\cfg of CS2 in any Steam library, or null.
+    static string Cs2CfgDir()
+    {
+        try
+        {
+            string steam = null;
+            using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam")) if (k != null) steam = k.GetValue("SteamPath") as string;
+            if (steam == null) return null;
+            steam = steam.Replace('/', '\\');
+            var libs = new List<string> { steam };
+            string vdf = Path.Combine(steam, @"steamapps\libraryfolders.vdf");
+            if (File.Exists(vdf))
+                foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\"")) libs.Add(m.Groups[1].Value.Replace(@"\\", @"\"));
+            foreach (var l in libs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                string cfg = Path.Combine(l, @"steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg");
+                if (Directory.Exists(cfg)) return cfg;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    void WriteAutoexec()
+    {
+        var dir = Cs2CfgDir();
+        if (dir == null) { Snack("CS2 не найдена в библиотеках Steam — скопируй команды и положи файл вручную"); return; }
+        try
+        {
+            string path = Path.Combine(dir, "autoexec.cfg");
+            if (File.Exists(path))
+            {
+                string old = File.ReadAllText(path);
+                if (old == CsAutoexec) { Snack("autoexec.cfg уже записан"); return; }
+                File.Copy(path, Path.Combine(dir, "autoexec.cfg.bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss")), false);
+            }
+            File.WriteAllText(path, CsAutoexec, new UTF8Encoding(false));
+            Copy(CsLaunchOptions, "autoexec.cfg записан (старый сохранён как .bak). Параметры запуска скопированы — вставь их в Steam");
+        }
+        catch (Exception e) { Snack("Не удалось записать: " + e.Message); }
+    }
+}
+
+/// Small click-through, always-on-top FPS / temperature panel in the top-left corner.
+class GameOverlay : Window
+{
+    readonly TextBlock text;
+    IntPtr hwnd;
+
+    public GameOverlay()
+    {
+        WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
+        Topmost = true; ShowInTaskbar = false; ShowActivated = false; Focusable = false;
+        SizeToContent = SizeToContent.WidthAndHeight; Left = 8; Top = 8;
+        text = new TextBlock { FontFamily = new FontFamily("Consolas"), FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.White, LineHeight = 18 };
+        Content = new Border { Background = new SolidColorBrush(Color.FromArgb(0xA8, 0, 0, 0)), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 10, 6), Child = text };
+        text.Text = "FPS  —";
+        SourceInitialized += delegate
+        {
+            hwnd = new WindowInteropHelper(this).Handle;
+            SetWindowLong(hwnd, -20, GetWindowLong(hwnd, -20) | 0x20 | 0x80000 | 0x80 | 0x08000000);   // TRANSPARENT | LAYERED | TOOLWINDOW | NOACTIVATE
+        };
+    }
+
+    static readonly Brush Hot = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B)), Dim = new SolidColorBrush(Color.FromRgb(0xB8, 0xB8, 0xB8)),
+                          Fps = new SolidColorBrush(Color.FromRgb(0x7C, 0xFC, 0x9A));
+
+    public void Update(MonSample s)
+    {
+        text.Inlines.Clear();
+        Func<double, string> n = v => double.IsNaN(v) ? "—" : Math.Round(v).ToString(CultureInfo.InvariantCulture);
+        Action<string, Brush> add = (t, b) => text.Inlines.Add(new Run(t) { Foreground = b ?? Brushes.White });
+        add("FPS ", Dim); add(n(s.Fps).PadRight(4), Fps); add("  1% ", Dim); add(n(s.Low1), null);
+        add("\nCPU ", Dim); add((n(s.CpuLoad) + "%").PadRight(5), null);
+        add(" " + n(s.CpuTemp) + "°", s.CpuThermal || s.CpuTemp >= 95 ? Hot : null);
+        if (!double.IsNaN(s.CpuClock)) add("  " + s.CpuClock.ToString("0.0", CultureInfo.InvariantCulture) + "GHz", Dim);
+        add("\nGPU ", Dim); add((n(s.GpuLoad) + "%").PadRight(5), null);
+        add(" " + n(s.GpuTemp) + "°", s.GpuThermal || s.GpuTemp >= 87 ? Hot : null);
+        if (!double.IsNaN(s.GpuClock)) add("  " + n(s.GpuClock) + "MHz", Dim);
+        if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // stay above the game
+    }
+
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+}

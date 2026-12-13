@@ -675,6 +675,33 @@ if ((Use 'gpu.amd.clockgating') -and $hasAMD) {
 }
 if ((Use 'gpu.nv.pstate') -and $hasNV) { GpuSet 'NVIDIA' 'DisableDynamicPstate' 1; Ok "NVIDIA: dynamic P-states off (GPU stays at full clocks)" }
 if ((Use 'gpu.nv.asyncpstates') -and $hasNV) { GpuSet 'NVIDIA' 'DisableASyncPstates' 1; Ok "NVIDIA: async P-states off" }
+if (Use 'game.shooters') {
+    # Competitive shooters: run on the discrete GPU (laptops with Optimus/hybrid graphics) and CS2 at high CPU priority.
+    $games = @()
+    try {
+        $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath
+        $libs = @($steam -replace '/', '\')
+        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) { $libs += [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' } }
+        foreach ($l in ($libs | Select-Object -Unique)) {
+            $exe = Join-Path $l 'steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe'
+            if (Test-Path $exe) { $games += $exe }
+        }
+    } catch { $games = @() }   # no Steam
+    $riot = @("$env:ProgramFiles\Riot Games", "${env:ProgramFiles(x86)}\Riot Games")
+    Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | ForEach-Object { $riot += "$($_.Root)Riot Games" }
+    foreach ($r in ($riot | Select-Object -Unique)) {
+        $exe = Join-Path $r 'VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe'
+        if (Test-Path $exe) { $games += $exe }
+    }
+    foreach ($exe in ($games | Select-Object -Unique)) {
+        Set-Tweak 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' $exe 'GpuPreference=2;' 'String'
+        Ok "high-performance GPU: $(Split-Path $exe -Leaf)"
+    }
+    Set-Tweak 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\cs2.exe\PerfOptions' 'CpuPriorityClass' 3
+    Ok "CS2: high CPU priority"
+    if (-not $games) { Warn "CS2 / VALORANT not found - only CS2 priority set (run again after installing)" }
+}
 $hasIntel = [bool]($gpus -match 'Intel')
 if ((Use 'gpu.intel.flips') -and $hasIntel) { GpuSet 'Intel' 'Display1_DisableAsyncFlips' 1; Ok "Intel: async flips off" }
 if ((Use 'gpu.intel.vsync') -and $hasIntel) { GpuSet 'Intel' 'AdaptiveVsyncEnable' 0; Ok "Intel: adaptive V-Sync off" }

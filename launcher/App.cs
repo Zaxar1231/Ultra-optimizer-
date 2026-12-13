@@ -289,7 +289,7 @@ partial class MainUi
         root = (FrameworkElement)Program.LoadXaml("ui/MainWindow.xaml");
         iconFont = (FontFamily)Application.Current.FindResource("IconFont");
         textFont = (FontFamily)Application.Current.FindResource("TextFont");
-        foreach (var p in new[] { "PageHome", "PageOptimize", "PageClean", "PageCustomize", "PageNetwork", "PageBench", "PageStartup", "PageTasks", "PageApps", "PageTools", "PageLog", "PageAbout" }) pages[p] = E<FrameworkElement>(p);
+        foreach (var p in new[] { "PageHome", "PageOptimize", "PageGames", "PageClean", "PageCustomize", "PageNetwork", "PageBench", "PageStartup", "PageTasks", "PageApps", "PageTools", "PageLog", "PageAbout" }) pages[p] = E<FrameworkElement>(p);
         Wire();
         BuildTweaks();
         BuildCustomize();
@@ -325,7 +325,7 @@ partial class MainUi
         Window.SourceInitialized += delegate { ApplyTitleBar(); };
         Window.Closing += (s, e) =>
         {
-            if (!busy) return;
+            if (!busy) { ShutdownMonitor(); return; }
             e.Cancel = true;
             Snack("Дождись окончания задачи — прерывать оптимизацию на середине нельзя.");
         };
@@ -377,7 +377,7 @@ partial class MainUi
 
     void Wire()
     {
-        foreach (var pair in new[] { new[] { "NavHome", "PageHome" }, new[] { "NavOptimize", "PageOptimize" }, new[] { "NavClean", "PageClean" }, new[] { "NavCustomize", "PageCustomize" }, new[] { "NavNetwork", "PageNetwork" }, new[] { "NavBench", "PageBench" }, new[] { "NavTools", "PageTools" },
+        foreach (var pair in new[] { new[] { "NavHome", "PageHome" }, new[] { "NavOptimize", "PageOptimize" }, new[] { "NavGames", "PageGames" }, new[] { "NavClean", "PageClean" }, new[] { "NavCustomize", "PageCustomize" }, new[] { "NavNetwork", "PageNetwork" }, new[] { "NavBench", "PageBench" }, new[] { "NavTools", "PageTools" },
                                      new[] { "NavLog", "PageLog" }, new[] { "NavAbout", "PageAbout" } })
         {
             string page = pair[1];
@@ -1531,6 +1531,9 @@ partial class MainUi
                 Navigate("NavBench"); RefreshBench(DemoBench()); Shot(dir, "bench" + sfx);
                 Navigate("NavCustomize"); Shot(dir, "customize" + sfx);
                 Navigate("NavNetwork"); DemoNetwork(); Shot(dir, "network" + sfx);
+                Navigate("NavGames"); DemoMonitor(); Shot(dir, "games" + sfx);
+                E<RadioButton>("GamesTabShoot").IsChecked = true; Shot(dir, "games-shooters" + sfx);
+                E<RadioButton>("GamesTabMon").IsChecked = true;
                 Navigate("NavClean"); DemoClean("junk"); Shot(dir, "clean" + sfx);
                 DemoClean("disk"); Shot(dir, "clean-disk" + sfx);
                 if (!dark) LoadProgs(true);

@@ -38,7 +38,7 @@ static class Updater
         set { try { using (var k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("AutoUpdate", value ? 1 : 0, RegistryValueKind.DWord); } catch { } }
     }
 
-    static void EnableTls()
+    internal static void EnableTls()
     {
         // the exe targets the 4.x runtime without a TargetFramework quirk -> TLS 1.2 must be switched on explicitly
         try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072 | (SecurityProtocolType)768; } catch { }

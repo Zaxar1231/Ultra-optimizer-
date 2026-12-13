@@ -19,6 +19,7 @@
                     HorizontalAlignment="Center" Margin="0,0,0,24"/>
             <RadioButton x:Name="NavHome" GroupName="nav" Style="{StaticResource NavItem}" Tag="&#xE80F;" Content="Главная" IsChecked="True"/>
             <RadioButton x:Name="NavOptimize" GroupName="nav" Style="{StaticResource NavItem}" Tag="&#xE945;" Content="Оптимизация"/>
+            <RadioButton x:Name="NavGames" GroupName="nav" Style="{StaticResource NavItem}" Tag="&#xE7FC;" Content="Игры"/>
             <RadioButton x:Name="NavClean" GroupName="nav" Style="{StaticResource NavItem}" Tag="&#xEA99;" Content="Очистка"/>
             <RadioButton x:Name="NavCustomize" GroupName="nav" Style="{StaticResource NavItem}" Tag="&#xE771;" Content="Настройка"/>
             <RadioButton x:Name="NavNetwork" GroupName="nav" Style="{StaticResource NavItem}" Tag="&#xE701;" Content="Сеть"/>
@@ -99,7 +100,7 @@
                                Text="Создаётся точка восстановления и точный бэкап каждого значения в C:\ProgramData\UltimateOptimizer. Повторный запуск безопасен."/>
 
                     <TextBlock Style="{StaticResource TitleSmall}" Text="Профиль"/>
-                    <UniformGrid x:Name="ProfileGrid" Columns="4" Margin="0,0,-12,0"/>
+                    <UniformGrid x:Name="ProfileGrid" Columns="5" Margin="0,0,-12,0"/>
 
                     <DockPanel Margin="4,20,0,10">
                         <Button x:Name="TweaksAll" DockPanel.Dock="Right" Style="{StaticResource TextButton}" Content="Развернуть все"/>
@@ -189,6 +190,102 @@
             </ScrollViewer>
 
             <!-- ============================================================ CLEANUP (junk / disk / programs) -->
+            <ScrollViewer x:Name="PageGames" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+                <StackPanel Margin="36,32,36,36" MaxWidth="1040">
+                    <TextBlock Style="{StaticResource HeadlineMedium}" Text="Игры"/>
+                    <TextBlock Style="{StaticResource BodyMedium}" FontSize="15" Margin="0,6,0,20" TextWrapping="Wrap"
+                               Text="FPS, температуры и загрузка железа прямо во время игры, разбор просадок и готовые настройки для CS2 и VALORANT."/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
+                        <RadioButton x:Name="GamesTabMon" GroupName="gamestab" Style="{StaticResource Segment}" Tag="20,0,0,20" Content="Мониторинг" IsChecked="True" MinWidth="150"/>
+                        <RadioButton x:Name="GamesTabShoot" GroupName="gamestab" Style="{StaticResource Segment}" Tag="0,20,20,0" Content="Шутеры" MinWidth="150"/>
+                    </StackPanel>
+
+                    <!-- ======================================== monitoring -->
+                    <StackPanel x:Name="GamesMonPanel">
+                        <Border CornerRadius="28" Background="{DynamicResource PrimaryContainer}" Padding="32,26">
+                            <StackPanel>
+                                <TextBlock x:Name="MonTitle" FontFamily="{StaticResource DisplayFont}" FontSize="26" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource OnPrimaryContainer}" Text="Запусти запись и играй"/>
+                                <TextBlock x:Name="MonText" Margin="0,8,0,20" TextWrapping="Wrap" FontSize="14" LineHeight="21" Opacity="0.85"
+                                           Foreground="{DynamicResource OnPrimaryContainer}"
+                                           Text="Каждую секунду пишем FPS, загрузку и частоты процессора и видеокарты, температуры. После игры покажем графики и объясним, отчего были просадки: перегрев, упор в процессор или видеокарту, фоновые фризы."/>
+                                <WrapPanel>
+                                    <Button x:Name="MonStart" Style="{StaticResource FilledButton}" Tag="&#xE768;" Content="Начать запись" Margin="0,0,8,8"/>
+                                    <Button x:Name="MonStop" Style="{StaticResource OutlinedButton}" Tag="&#xE71A;" Content="Остановить и разобрать" Margin="0,0,8,8" Visibility="Collapsed"/>
+                                    <CheckBox x:Name="MonOverlay" Style="{StaticResource Switch}" Content="Оверлей поверх игры" Foreground="{DynamicResource OnPrimaryContainer}"
+                                              VerticalAlignment="Center" Margin="8,0,16,8" IsChecked="True"/>
+                                    <Button x:Name="MonFolder" Style="{StaticResource TextButton}" Foreground="{DynamicResource OnPrimaryContainer}" Content="Папка с записями" Margin="0,0,8,8"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <WrapPanel x:Name="MonTiles" Margin="0,16,-12,0"/>
+                        <TextBlock x:Name="MonSources" Style="{StaticResource BodyMedium}" Margin="4,4,0,0" TextWrapping="Wrap"/>
+                        <StackPanel x:Name="MonResult" Visibility="Collapsed">
+                            <TextBlock x:Name="MonResultTitle" Style="{StaticResource TitleSmall}" Text="Итоги сессии"/>
+                            <WrapPanel x:Name="MonSummary" Margin="0,0,-12,0"/>
+                            <Border Style="{StaticResource OutlinedCard}" Padding="0" Margin="0,4,0,0">
+                                <StackPanel x:Name="MonDiag"/>
+                            </Border>
+                            <TextBlock Style="{StaticResource TitleSmall}" Text="Графики"/>
+                            <StackPanel x:Name="MonCharts"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- ======================================== shooters -->
+                    <StackPanel x:Name="GamesShootPanel" Visibility="Collapsed">
+                        <Border CornerRadius="28" Background="{DynamicResource PrimaryContainer}" Padding="32,26">
+                            <StackPanel>
+                                <TextBlock FontFamily="{StaticResource DisplayFont}" FontSize="26" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource OnPrimaryContainer}" Text="Профиль «Шутеры»"/>
+                                <TextBlock Margin="0,8,0,20" TextWrapping="Wrap" FontSize="14" LineHeight="21" Opacity="0.85" Foreground="{DynamicResource OnPrimaryContainer}"
+                                           Text="Всё из профиля «Игры», плюс: видеокарта NVIDIA и AMD держит частоты и не сбрасывает их между кадрами, MMCSS всегда активен, CS2 и VALORANT принудительно идут на мощной видеокарте (ноутбуки с двумя GPU), CS2 получает высокий приоритет процессора. Всё откатывается кнопкой «Откатить»."/>
+                                <WrapPanel>
+                                    <Button x:Name="ShootProfile" Style="{StaticResource FilledButton}" Tag="&#xEC4A;" Content="Выбрать профиль «Шутеры»" Margin="0,0,8,8"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Style="{StaticResource TitleSmall}" Text="Counter-Strike 2"/>
+                        <Border Style="{StaticResource OutlinedCard}">
+                            <StackPanel>
+                                <TextBlock x:Name="CsStatus" Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                <TextBlock Style="{StaticResource TitleMedium}" Text="Параметры запуска"/>
+                                <TextBlock Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,4,0,8"
+                                           Text="Steam → библиотека → CS2 → ⚙ → Свойства → Параметры запуска. -console открывает консоль, +exec autoexec применяет файл ниже при каждом запуске."/>
+                                <DockPanel Margin="0,0,0,16">
+                                    <Button x:Name="CsCopyLaunch" DockPanel.Dock="Right" Style="{StaticResource TonalButton}" Tag="&#xE8C8;" Content="Копировать" Margin="8,0,0,0"/>
+                                    <Border CornerRadius="12" Background="{DynamicResource SurfaceContainerHighest}" Padding="14,10">
+                                        <TextBox x:Name="CsLaunch" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="{StaticResource MonoFont}" FontSize="14"
+                                                 Foreground="{DynamicResource OnSurface}" VerticalAlignment="Center"/>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource TitleMedium}" Text="autoexec.cfg — консольные команды"/>
+                                <TextBlock Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,4,0,8"
+                                           Text="Только команды, которые реально работают в CS2 (на движке Source 2). Старые из CS:GO вроде mat_queue_mode, r_dynamic или cl_forcepreload в CS2 ничего не делают."/>
+                                <Border CornerRadius="12" Background="{DynamicResource SurfaceContainerHighest}" Padding="14,10">
+                                    <TextBox x:Name="CsCfg" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="{StaticResource MonoFont}" FontSize="13"
+                                             Foreground="{DynamicResource OnSurface}" TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto" AcceptsReturn="True"/>
+                                </Border>
+                                <WrapPanel Margin="0,12,0,0">
+                                    <Button x:Name="CsWrite" Style="{StaticResource FilledButton}" Tag="&#xE74E;" Content="Записать в папку CS2" Margin="0,0,8,8"/>
+                                    <Button x:Name="CsCopyCfg" Style="{StaticResource OutlinedButton}" Tag="&#xE8C8;" Content="Копировать" Margin="0,0,8,8"/>
+                                    <Button x:Name="CsOpenCfg" Style="{StaticResource TextButton}" Content="Открыть папку cfg" Margin="0,0,8,8"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Style="{StaticResource TitleSmall}" Text="Настройки графики CS2 для FPS и ровных кадров"/>
+                        <Border Style="{StaticResource OutlinedCard}" Padding="0"><StackPanel x:Name="CsVideo"/></Border>
+
+                        <TextBlock Style="{StaticResource TitleSmall}" Text="VALORANT"/>
+                        <Border Style="{StaticResource OutlinedCard}" Padding="0"><StackPanel x:Name="ValoList"/></Border>
+
+                        <TextBlock Style="{StaticResource TitleSmall}" Text="Если FPS проседает и есть статтеры"/>
+                        <Border Style="{StaticResource OutlinedCard}" Padding="0"><StackPanel x:Name="StutterList"/></Border>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
             <ScrollViewer x:Name="PageClean" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
                 <StackPanel Margin="36,32,36,36" MaxWidth="1040">
                     <TextBlock Style="{StaticResource HeadlineMedium}" Text="Очистка"/>

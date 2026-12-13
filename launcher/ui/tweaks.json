@@ -146,6 +146,12 @@
           "default": false
         },
         {
+          "id": "game.shooters",
+          "title": "CS2 и VALORANT: дискретная видеокарта и приоритет",
+          "desc": "Найденные CS2 и VALORANT запускаются на мощной видеокарте (важно для ноутбуков), CS2 — с высоким приоритетом процессора.",
+          "default": false
+        },
+        {
           "id": "gpu.amd.aspm",
           "title": "AMD: без PCIe ASPM",
           "desc": "Шина видеокарты не уходит в энергосбережение — меньше микрофризов.",
@@ -503,6 +509,20 @@
       "include": [
         "cpu.mmcss.nolazy",
         "gpu.nv.pstate"
+      ]
+    },
+    {
+      "id": "shooters",
+      "title": "Шутеры",
+      "icon": "EC4A",
+      "desc": "CS2, VALORANT и другие соревновательные игры: минимальная задержка, ровные частоты видеокарты, игра на мощной GPU.",
+      "exclude": [],
+      "include": [
+        "cpu.mmcss.nolazy",
+        "gpu.nv.pstate",
+        "gpu.nv.asyncpstates",
+        "gpu.amd.powergating",
+        "game.shooters"
       ]
     },
     {
