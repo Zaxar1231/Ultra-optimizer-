@@ -237,7 +237,7 @@ partial class MainUi
             new[] { samples.Select(s => s.CpuLoad).ToArray(), samples.Select(s => s.CpuMaxCore).ToArray(), samples.Select(s => s.GpuLoad).ToArray() }, 0, 100, "%"));
         charts.Children.Add(Chart("Температуры", new[] { "CPU", "GPU" }, new[] { "Primary", "Tertiary" },
             new[] { samples.Select(s => s.CpuTemp).ToArray(), samples.Select(s => s.GpuTemp).ToArray() }, 30, double.NaN, " °C"));
-        charts.Children.Add(Chart("Частоты", new[] { "CPU, ГГц ×1000", "GPU, МГц" }, new[] { "Primary", "Tertiary" },
+        charts.Children.Add(Chart("Частоты", new[] { "CPU, МГц", "GPU, МГц" }, new[] { "Primary", "Tertiary" },
             new[] { samples.Select(s => s.CpuClock * 1000).ToArray(), samples.Select(s => s.GpuClock).ToArray() }, 0, double.NaN, ""));
     }
 
