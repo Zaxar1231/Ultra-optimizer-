@@ -250,15 +250,21 @@
                             <StackPanel>
                                 <TextBlock x:Name="CsStatus" Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                                 <TextBlock Style="{StaticResource TitleMedium}" Text="Параметры запуска"/>
-                                <TextBlock Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,4,0,8"
-                                           Text="Steam → библиотека → CS2 → ⚙ → Свойства → Параметры запуска. -console открывает консоль, +exec autoexec применяет файл ниже при каждом запуске."/>
-                                <DockPanel Margin="0,0,0,16">
-                                    <Button x:Name="CsCopyLaunch" DockPanel.Dock="Right" Style="{StaticResource TonalButton}" Tag="&#xE8C8;" Content="Копировать" Margin="8,0,0,0"/>
-                                    <Border CornerRadius="12" Background="{DynamicResource SurfaceContainerHighest}" Padding="14,10">
-                                        <TextBox x:Name="CsLaunch" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="{StaticResource MonoFont}" FontSize="14"
-                                                 Foreground="{DynamicResource OnSurface}" VerticalAlignment="Center"/>
-                                    </Border>
-                                </DockPanel>
+                                <TextBlock Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,4,0,4"
+                                           Text="Отметь нужные. «Применить автоматически» закроет Steam, впишет параметры во все аккаунты Steam на этом ПК (с бэкапом) и запустит Steam снова. «Вручную» откроет свойства CS2 в Steam и скопирует строку — останется вставить её в поле «Параметры запуска»."/>
+                                <TextBlock x:Name="CsNow" Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                <Border CornerRadius="12" BorderThickness="1" BorderBrush="{DynamicResource OutlineVariant}" Margin="0,4,0,12">
+                                    <StackPanel x:Name="CsOptList"/>
+                                </Border>
+                                <Border CornerRadius="12" Background="{DynamicResource SurfaceContainerHighest}" Padding="14,10">
+                                    <TextBox x:Name="CsLaunch" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="{StaticResource MonoFont}" FontSize="14"
+                                             Foreground="{DynamicResource OnSurface}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                </Border>
+                                <WrapPanel Margin="0,12,0,16">
+                                    <Button x:Name="CsApply" Style="{StaticResource FilledButton}" Tag="&#xE73E;" Content="Применить автоматически" Margin="0,0,8,8"/>
+                                    <Button x:Name="CsOpenSteam" Style="{StaticResource OutlinedButton}" Tag="&#xE8A7;" Content="Вручную: открыть свойства CS2" Margin="0,0,8,8"/>
+                                    <Button x:Name="CsCopyLaunch" Style="{StaticResource TextButton}" Content="Копировать строку" Margin="0,0,8,8"/>
+                                </WrapPanel>
                                 <TextBlock Style="{StaticResource TitleMedium}" Text="autoexec.cfg — консольные команды"/>
                                 <TextBlock Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,4,0,8"
                                            Text="Только команды, которые реально работают в CS2 (на движке Source 2). Старые из CS:GO вроде mat_queue_mode, r_dynamic или cl_forcepreload в CS2 ничего не делают."/>

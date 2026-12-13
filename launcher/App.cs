@@ -1536,6 +1536,8 @@ partial class MainUi
                 ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(1500); Shot(dir, "games-charts" + sfx);
                 ((ScrollViewer)pages["PageGames"]).ScrollToTop();
                 E<RadioButton>("GamesTabShoot").IsChecked = true; Shot(dir, "games-shooters" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(560); Shot(dir, "games-launch" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToTop();
                 E<RadioButton>("GamesTabMon").IsChecked = true;
                 Navigate("NavClean"); DemoClean("junk"); Shot(dir, "clean" + sfx);
                 DemoClean("disk"); Shot(dir, "clean-disk" + sfx);

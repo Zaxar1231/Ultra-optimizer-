@@ -432,6 +432,7 @@ partial class MainUi
             for (int f = 0; f < (int)fps; f++) frames.Add((float)(1000.0 / fps * (0.85 + rnd.NextDouble() * 0.3)));
         }
         E<TextBlock>("CsStatus").Text = "CS2 найдена: D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg";
+        RefreshCsNow();
         monitor.TempSource = "HWiNFO"; monitor.GpuSource = "nvidia-smi"; monitor.FpsSource = "PresentMon " + MonitorEngine.PmVersion;
         FillTiles(l[300]);
         E<TextBlock>("MonSources").Text = "Источники — FPS: PresentMon " + MonitorEngine.PmVersion + ", видеокарта: nvidia-smi, температуры: HWiNFO.";
@@ -439,7 +440,13 @@ partial class MainUi
     }
 
     // ================================================================== shooters tab
-    const string CsLaunchOptions = "-console +exec autoexec";
+    readonly Dictionary<string, CheckBox> csOpts = new Dictionary<string, CheckBox>();
+    bool csApplying;
+
+    string CsLaunchOptions
+    {
+        get { return string.Join(" ", SteamLaunch.Options.Where(o => csOpts.ContainsKey(o.Token) && csOpts[o.Token].IsChecked == true).Select(o => o.Token)); }
+    }
 
     static readonly string CsAutoexec = string.Join("\r\n", new[]
     {
@@ -451,6 +458,8 @@ partial class MainUi
         "                   // почти всегда, например fps_max 165: ровные кадры важнее пиковых цифр",
         "fps_max_ui 120     // лимит FPS в меню: видеокарта не греется зря",
         "cl_showfps 1       // счётчик FPS в углу (0 - выключить)",
+        "engine_low_latency_sleep_after_client_tick true   // команда Valve: ровнее время кадра",
+        "                   // вместе с лимитом fps_max и ниже задержка ввода",
         "",
         "// --- сеть ---",
         "rate 786432        // максимальная полоса, как «Без ограничений» в настройках",
@@ -460,7 +469,37 @@ partial class MainUi
 
     void InitShooters()
     {
+        var optList = E<StackPanel>("CsOptList");
+        var have = SteamLaunch.Split(SteamLaunch.Current() ?? "");
+        foreach (var o in SteamLaunch.Options)
+        {
+            var sw = RowSwitch(o.On || have.Any(x => string.Equals(x, o.Token, StringComparison.OrdinalIgnoreCase)));
+            csOpts[o.Token] = sw;
+            sw.Checked += delegate { E<TextBox>("CsLaunch").Text = CsLaunchOptions; };
+            sw.Unchecked += delegate { E<TextBox>("CsLaunch").Text = CsLaunchOptions; };
+            var row = ListRow(null, "\uE756", o.Token + "  ·  " + o.Title, null, null, o.Recommended ? "рекомендуется" : null, "SuccessContainer", "OnSuccessContainer", sw);
+            var host = FindTextHost(row);
+            if (host != null)
+            {
+                var tb = new TextBlock { Text = o.Desc, FontSize = 12.5, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap, LineHeight = 18 };
+                tb.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+                host.Children.Add(tb);
+            }
+            optList.Children.Add(row);
+        }
+        optList.Children.Add(InfoRow("\uE711", "Устаревшее из CS:GO удаляется",
+            "При автоматическом применении из параметров убираются команды, которые в CS2 не работают или вредят: " +
+            string.Join(" ", SteamLaunch.Dead) + ". Твои остальные параметры остаются.", null));
+        FixFirstDivider(optList);
         E<TextBox>("CsLaunch").Text = CsLaunchOptions;
+        RefreshCsNow();
+        Click("CsApply", ConfirmLaunchApply);
+        Click("CsOpenSteam", () =>
+        {
+            try { Clipboard.SetText(CsLaunchOptions); } catch { }
+            try { SteamLaunch.OpenProperties(); Snack("Строка скопирована. В открывшихся свойствах CS2 вставь её в «Параметры запуска» (Ctrl+V)"); }
+            catch { Snack("Steam не открылся — строка скопирована, вставь её вручную: CS2 → ⚙ → Свойства"); }
+        });
         E<TextBox>("CsCfg").Text = CsAutoexec;
         Click("CsCopyLaunch", () => Copy(CsLaunchOptions, "Параметры запуска скопированы — вставь их в Steam"));
         Click("CsCopyCfg", () => Copy(CsAutoexec, "autoexec.cfg скопирован"));
@@ -521,6 +560,40 @@ partial class MainUi
             new[] { "\uE916", "Ограничь FPS", "Ровные 1% low важнее средних цифр: лимит чуть ниже того, что ПК держит стабильно, убирает рывки и снижает нагрев." },
         }) tips.Children.Add(InfoRow(r[0], r[1], r[2], null));
         FixFirstDivider(tips);
+    }
+
+    void RefreshCsNow()
+    {
+        var cur = screenshotMode ? "-novid -tickrate 128 +fps_max 0" : SteamLaunch.Current();
+        var dead = cur == null ? new List<string>() : SteamLaunch.DeadIn(cur);
+        E<TextBlock>("CsNow").Text = cur == null ? "Steam-аккаунты на этом ПК не найдены — доступен только ручной способ."
+            : "Сейчас в Steam: " + (cur == "" ? "пусто" : cur) + (dead.Count > 0 ? "  ·  не работают в CS2: " + string.Join(", ", dead) : "");
+    }
+
+    void ConfirmLaunchApply()
+    {
+        if (csApplying) return;
+        if (SteamLaunch.Configs().Count == 0) { Snack("Steam-аккаунты не найдены — используй «Вручную»"); return; }
+        if (SteamLaunch.GameRunning()) { Snack("Сначала закрой CS2"); return; }
+        string opts = CsLaunchOptions;
+        Action run = () =>
+        {
+            csApplying = true;
+            E<Button>("CsApply").IsEnabled = false;
+            Background<int>(false, () => SteamLaunch.Apply(SteamLaunch.Split(opts), msg => root.Dispatcher.BeginInvoke((Action)(() => Snack(msg)))), (n, ex) =>
+            {
+                csApplying = false;
+                E<Button>("CsApply").IsEnabled = true;
+                RefreshCsNow();
+                if (ex != null) Snack("Не получилось: " + ex.Message + ". Можно вручную", "Вручную", () => { try { Clipboard.SetText(opts); SteamLaunch.OpenProperties(); } catch { } });
+                else Snack("Готово: параметры записаны в " + n + (n == 1 ? " аккаунт" : n < 5 ? " аккаунта" : " аккаунтов") + " Steam. Бэкап — localconfig.vdf.uo-bak");
+            });
+        };
+        if (SteamLaunch.SteamRunning())
+            Dialog("\uE7FC", "Закрыть Steam?",
+                "Steam хранит параметры запуска у себя и перезаписывает файл при выходе, поэтому его нужно закрыть. Закроем Steam, впишем «" + opts + "» в CS2 для всех аккаунтов на этом ПК (старые настройки сохранятся в бэкап) и запустим Steam снова. Загрузки в Steam приостановятся.",
+                "Закрыть и применить", run, false);
+        else run();
     }
 
     FrameworkElement SettingRow(string name, string value, string why)
