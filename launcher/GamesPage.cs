@@ -291,7 +291,8 @@ partial class MainUi
             if (!(v >= min)) min = v;
             if (!(v <= max)) max = v;
             sum += v; n++;
-            Min.Text = Fmt(min, Unit); Max.Text = Fmt(max, Unit); Avg.Text = Fmt(sum / n, Unit);
+            Min.Text = Fmt(min, Unit); Max.Text = Fmt(max, Unit);
+            Avg.Text = Unit == "да/нет" || Unit == "Yes/No" ? Math.Round(sum / n * 100) + "% времени" : Fmt(sum / n, Unit);
         }
     }
 
