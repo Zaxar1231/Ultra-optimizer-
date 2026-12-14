@@ -210,12 +210,31 @@
                                            Foreground="{DynamicResource OnPrimaryContainer}"
                                            Text="Каждую секунду пишем FPS, загрузку и частоты процессора и видеокарты, температуры. После игры покажем графики и объясним, отчего были просадки: перегрев, упор в процессор или видеокарту, фоновые фризы."/>
                                 <WrapPanel>
-                                    <Button x:Name="MonStart" Style="{StaticResource FilledButton}" Tag="&#xE768;" Content="Начать запись" Margin="0,0,8,8"/>
+                                    <Button x:Name="MonStart" Style="{StaticResource FilledButton}" Tag="&#xE768;" Content="Записать сессию" Margin="0,0,8,8"/>
                                     <Button x:Name="MonStop" Style="{StaticResource OutlinedButton}" Tag="&#xE71A;" Content="Остановить и разобрать" Margin="0,0,8,8" Visibility="Collapsed"/>
-                                    <CheckBox x:Name="MonOverlay" Style="{StaticResource Switch}" Content="Оверлей поверх игры" Foreground="{DynamicResource OnPrimaryContainer}"
-                                              VerticalAlignment="Center" Margin="8,0,16,8" IsChecked="True"/>
                                     <Button x:Name="MonFolder" Style="{StaticResource TextButton}" Foreground="{DynamicResource OnPrimaryContainer}" Content="Папка с записями" Margin="0,0,8,8"/>
                                 </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Style="{StaticResource TitleSmall}" Text="Оверлей"/>
+                        <Border Style="{StaticResource OutlinedCard}">
+                            <StackPanel>
+                                <WrapPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,16,12">
+                                        <RadioButton x:Name="OvOff" GroupName="ovmode" Style="{StaticResource Segment}" Tag="20,0,0,20" Content="Выключен" IsChecked="True"/>
+                                        <RadioButton x:Name="OvGames" GroupName="ovmode" Style="{StaticResource Segment}" Tag="0" Content="Только в играх" MinWidth="150"/>
+                                        <RadioButton x:Name="OvAlways" GroupName="ovmode" Style="{StaticResource Segment}" Tag="0,20,20,0" Content="Всегда поверх окон" MinWidth="170"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                        <RadioButton x:Name="OvTL" GroupName="ovpos" Style="{StaticResource Segment}" Tag="20,0,0,20" Content="↖" MinWidth="56" IsChecked="True" ToolTip="Слева вверху"/>
+                                        <RadioButton x:Name="OvTR" GroupName="ovpos" Style="{StaticResource Segment}" Tag="0" Content="↗" MinWidth="56" ToolTip="Справа вверху"/>
+                                        <RadioButton x:Name="OvBL" GroupName="ovpos" Style="{StaticResource Segment}" Tag="0" Content="↙" MinWidth="56" ToolTip="Слева внизу"/>
+                                        <RadioButton x:Name="OvBR" GroupName="ovpos" Style="{StaticResource Segment}" Tag="0,20,20,0" Content="↘" MinWidth="56" ToolTip="Справа внизу"/>
+                                    </StackPanel>
+                                </WrapPanel>
+                                <CheckBox x:Name="OvDetailed" Style="{StaticResource Switch}" Padding="0,4" Content="Подробный: частоты, мощность, видеопамять, память и время кадра"/>
+                                <TextBlock x:Name="OvHint" Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                           Text="«Только в играх» — оверлей появляется, когда на переднем плане игра, и прячется на рабочем столе. «Всегда» — постоянно поверх всех окон. Мышь проходит сквозь него. Работает, пока программа открыта (можно свернуть); в эксклюзивном полноэкранном режиме Windows его прячет — ставь в игре «Полноэкранный в окне»."/>
                             </StackPanel>
                         </Border>
                         <WrapPanel x:Name="MonTiles" Margin="0,16,-12,0"/>
@@ -229,6 +248,20 @@
                             <TextBlock Style="{StaticResource TitleSmall}" Text="Графики"/>
                             <StackPanel x:Name="MonCharts"/>
                         </StackPanel>
+                        <DockPanel Margin="0,0,0,0">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,4">
+                                <Button x:Name="MonHwinfo" Style="{StaticResource TextButton}" Tag="&#xE9D9;" Content="Подключить HWiNFO"/>
+                                <Button x:Name="MonReset" Style="{StaticResource TextButton}" Tag="&#xE72C;" Content="Сбросить мин/макс"/>
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource TitleSmall}" Text="Датчики"/>
+                        </DockPanel>
+                        <TextBlock x:Name="MonSensorHint" Style="{StaticResource BodyMedium}" TextWrapping="Wrap" Margin="4,0,0,12"/>
+                        <Border Style="{StaticResource OutlinedCard}" Padding="0">
+                            <StackPanel>
+                                <Grid x:Name="MonSensorHead" Margin="20,12,16,10"/>
+                                <StackPanel x:Name="MonSensors"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
                     <!-- ======================================== shooters -->

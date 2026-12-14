@@ -28,7 +28,18 @@ class MonSample
     public double GpuLoad = double.NaN, GpuClock = double.NaN, GpuTemp = double.NaN, GpuPower = double.NaN;
     public double GameGpuLoad = double.NaN;            // the game's own 3D load on any adapter (iGPU check)
     public double RamUsed = double.NaN;
+    public double VramUsed = double.NaN, VramTotal = double.NaN;   // GB
     public bool CpuThermal, GpuThermal, GpuPowerCap;
+    public bool GameInFront;                           // the foreground window is presenting frames (overlay "only in games")
+    public List<SensorValue> Sensors = new List<SensorValue>();
+}
+
+/// One row of the HWiNFO-like sensor table.
+class SensorValue
+{
+    public string Group, Name, Unit;
+    public double Value;
+    public SensorValue(string g, string n, double v, string u) { Group = g; Name = n; Value = v; Unit = u; }
 }
 
 class MonitorEngine
@@ -45,6 +56,7 @@ class MonitorEngine
     public event Action<MonSample> Sampled;
     public string FpsSource = "", TempSource = "", GpuSource = "", Error;
     public bool Running { get { return thread != null; } }
+    public volatile bool Record;                                    // collect FrameTimes for a session report
     public readonly List<float> FrameTimes = new List<float>();    // the game's frame times, whole session (ms)
 
     Thread thread;
@@ -108,12 +120,16 @@ class MonitorEngine
     {
         if (thread != null) return;
         stop = false; Error = null;
-        lock (gate) { frames.Clear(); pids.Clear(); FrameTimes.Clear(); }
+        lock (gate) { frames.Clear(); pids.Clear(); }
         StartPresentMon();
         StartSmi(true);
         thread = new Thread(Loop) { IsBackground = true, Name = "monitor", Priority = ThreadPriority.AboveNormal };
         thread.Start();
     }
+
+    public void ResetRecording() { lock (gate) FrameTimes.Clear(); }
+
+    public float[] RecordedFrames() { lock (gate) return FrameTimes.ToArray(); }
 
     public void Stop()
     {
@@ -217,7 +233,8 @@ class MonitorEngine
         if (exe == null) return;
         smiFull = full;
         string q = full
-            ? "temperature.gpu,utilization.gpu,clocks.gr,power.draw,clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown,clocks_throttle_reasons.sw_power_cap"
+            ? "temperature.gpu,utilization.gpu,clocks.gr,power.draw,clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown,clocks_throttle_reasons.sw_power_cap," +
+              "utilization.memory,clocks.mem,memory.used,memory.total,fan.speed,power.limit,pstate,name"
             : "temperature.gpu,utilization.gpu,clocks.gr,power.draw";
         try
         {
@@ -270,6 +287,7 @@ class MonitorEngine
         }
         catch { perf = null; }
         var zones = ThermalZones();
+        var sys = new SysSensors();
         var recent = new Queue<float[]>();
         long next = 1000;
         while (!stop)
@@ -291,7 +309,7 @@ class MonitorEngine
                 {
                     string game = null;
                     int fg = ForegroundPid();
-                    foreach (var kv in pids) if (kv.Value == fg && frames.ContainsKey(kv.Key) && frames[kv.Key].Count > 0) game = kv.Key;
+                    foreach (var kv in pids) if (kv.Value == fg && frames.ContainsKey(kv.Key) && frames[kv.Key].Count > 0) { game = kv.Key; s.GameInFront = true; }
                     if (game == null)
                         foreach (var kv in frames) if (kv.Value.Count > 0 && (game == null || kv.Value.Count > frames[game].Count)) game = kv.Key;
                     if (game != null)
@@ -301,7 +319,7 @@ class MonitorEngine
                         s.Game = game;
                         s.Fps = sum > 0 ? l.Count * 1000.0 / sum : double.NaN;
                         s.FrameMax = l.Max();
-                        FrameTimes.AddRange(l);
+                        if (Record) FrameTimes.AddRange(l);
                         recent.Enqueue(l.ToArray());
                         if (recent.Count > 20) recent.Dequeue();
                         var all = recent.SelectMany(x => x).ToArray();
@@ -323,6 +341,26 @@ class MonitorEngine
                         s.GpuThermal = c[4].StartsWith("Active", StringComparison.OrdinalIgnoreCase) || c[5].StartsWith("Active", StringComparison.OrdinalIgnoreCase);
                         s.GpuPowerCap = c[6].StartsWith("Active", StringComparison.OrdinalIgnoreCase);
                     }
+                    string g = "Видеокарта: " + (smiFull && c.Length >= 15 && c[14] != "" ? c[14] : "NVIDIA");
+                    var L = s.Sensors;
+                    L.Add(new SensorValue(g, "Температура", s.GpuTemp, "°C"));
+                    L.Add(new SensorValue(g, "Загрузка ядра", s.GpuLoad, "%"));
+                    L.Add(new SensorValue(g, "Частота ядра", s.GpuClock, "МГц"));
+                    L.Add(new SensorValue(g, "Мощность", s.GpuPower, "Вт"));
+                    if (smiFull && c.Length >= 15)
+                    {
+                        s.VramUsed = Num(c[9]) / 1024; s.VramTotal = Num(c[10]) / 1024;
+                        L.Add(new SensorValue(g, "Лимит мощности", Num(c[12]), "Вт"));
+                        L.Add(new SensorValue(g, "Загрузка контроллера памяти", Num(c[7]), "%"));
+                        L.Add(new SensorValue(g, "Частота памяти", Num(c[8]), "МГц"));
+                        L.Add(new SensorValue(g, "Видеопамять занято", s.VramUsed, "ГБ"));
+                        L.Add(new SensorValue(g, "Видеопамять всего", s.VramTotal, "ГБ"));
+                        L.Add(new SensorValue(g, "Вентилятор", Num(c[11]), "%"));
+                        double ps = Num(c[13].TrimStart('P'));
+                        L.Add(new SensorValue(g, "Режим питания (P-state)", ps, ""));
+                        L.Add(new SensorValue(g, "Троттлинг по температуре", s.GpuThermal ? 1 : 0, "да/нет"));
+                        L.Add(new SensorValue(g, "Упор в лимит мощности", s.GpuPowerCap ? 1 : 0, "да/нет"));
+                    }
                 }
                 double total, game3d;
                 engines.Sample(gamePid, out total, out game3d);
@@ -338,13 +376,30 @@ class MonitorEngine
                     if (hw.GpuThermal) s.GpuThermal = true;
                     if (hw.GpuPowerLimit) s.GpuPowerCap = true;
                 }
-                else if (zones.Count > 0)
+                else
                 {
+                    TempSource = "";
                     double t = double.NaN;
                     foreach (var z in zones) try { double v = z.NextValue() - 273.15; if (v > 5 && v < 120 && !(v <= t)) t = v; } catch { }
                     if (!double.IsNaN(t)) { s.CpuTemp = Math.Round(t); TempSource = "ACPI"; }
                 }
                 if (GpuSource == "" && !double.IsNaN(s.GpuLoad)) GpuSource = "счётчики Windows";
+
+                // the rest of the sensor table: game, CPU, memory, GPU engines, disks, network, battery, HWiNFO
+                var top = new List<SensorValue>();
+                if (!string.IsNullOrEmpty(s.Game))
+                {
+                    string g = "Игра: " + s.Game;
+                    top.Add(new SensorValue(g, "FPS", s.Fps, ""));
+                    top.Add(new SensorValue(g, "1% low (20 с)", s.Low1, ""));
+                    top.Add(new SensorValue(g, "Время кадра", 1000 / s.Fps, "мс"));
+                    top.Add(new SensorValue(g, "Самый долгий кадр", s.FrameMax, "мс"));
+                    top.Add(new SensorValue(g, "Загрузка GPU игрой", s.GameGpuLoad, "%"));
+                }
+                sys.Collect(top, s, cpu);
+                s.Sensors.InsertRange(0, top);
+                sys.Collect2(s.Sensors, engines);
+                if (TempSource == "HWiNFO") s.Sensors.AddRange(hw.All);
             }
             catch { }
             var h = Sampled;
@@ -400,6 +455,7 @@ class CpuMeter
     static extern int NtQuerySystemInformation(int cls, [Out] CoreTimes[] info, int len, out int ret);
 
     CoreTimes[] prev;
+    public double[] Cores = new double[0];
 
     CoreTimes[] Read()
     {
@@ -416,16 +472,18 @@ class CpuMeter
         if (cur != null && prev != null)
         {
             double busy = 0, all = 0, max = 0;
+            var cores = new double[cur.Length];
             for (int i = 0; i < cur.Length; i++)
             {
                 double t = (cur[i].Kernel - prev[i].Kernel) + (cur[i].User - prev[i].User);   // kernel includes idle
                 double idle = cur[i].Idle - prev[i].Idle;
                 if (t <= 0) continue;
                 double load = Math.Max(0, Math.Min(100, (t - idle) * 100 / t));
+                cores[i] = load;
                 if (load > max) max = load;
                 busy += t - idle; all += t;
             }
-            if (all > 0) { total = busy * 100 / all; maxCore = max; }
+            if (all > 0) { total = busy * 100 / all; maxCore = max; Cores = cores; }
         }
         prev = cur;
     }
@@ -435,6 +493,7 @@ class CpuMeter
 class GpuEngines
 {
     readonly Dictionary<string, PerformanceCounter> counters = new Dictionary<string, PerformanceCounter>();
+    public Dictionary<string, double> Types = new Dictionary<string, double>();     // engine type -> load of the busiest adapter
     DateTime refreshed = DateTime.MinValue;
     bool broken;
 
@@ -447,11 +506,12 @@ class GpuEngines
             if ((DateTime.UtcNow - refreshed).TotalSeconds > 5)
             {
                 refreshed = DateTime.UtcNow;
-                var names = new HashSet<string>(new PerformanceCounterCategory("GPU Engine").GetInstanceNames().Where(n => n.EndsWith("engtype_3D", StringComparison.OrdinalIgnoreCase)));
+                var names = new HashSet<string>(new PerformanceCounterCategory("GPU Engine").GetInstanceNames().Where(n => n.IndexOf("engtype_", StringComparison.OrdinalIgnoreCase) >= 0));
                 foreach (var gone in counters.Keys.Where(k => !names.Contains(k)).ToList()) { counters[gone].Dispose(); counters.Remove(gone); }
                 foreach (var n in names) if (!counters.ContainsKey(n)) { var pc = new PerformanceCounter("GPU Engine", "Utilization Percentage", n, true); pc.NextValue(); counters[n] = pc; }
             }
             var perAdapter = new Dictionary<string, double>();
+            var perType = new Dictionary<string, double>();          // "luid|type" -> sum
             double g = 0;
             string tag = "pid_" + gamePid + "_";
             foreach (var kv in counters)
@@ -460,12 +520,19 @@ class GpuEngines
                 try { v = kv.Value.NextValue(); } catch { continue; }
                 int a = kv.Key.IndexOf("luid_", StringComparison.Ordinal), b = kv.Key.IndexOf("_phys", StringComparison.Ordinal);
                 string luid = a >= 0 && b > a ? kv.Key.Substring(a, b - a) : "";
+                int e = kv.Key.LastIndexOf("engtype_", StringComparison.OrdinalIgnoreCase);
+                string type = e >= 0 ? kv.Key.Substring(e + 8) : "";
                 double cur;
+                perType.TryGetValue(luid + "|" + type, out cur);
+                perType[luid + "|" + type] = cur + v;
+                if (!type.Equals("3D", StringComparison.OrdinalIgnoreCase)) continue;
                 perAdapter.TryGetValue(luid, out cur);
                 perAdapter[luid] = cur + v;
                 if (gamePid > 0 && kv.Key.StartsWith(tag, StringComparison.Ordinal)) g += v;
             }
             if (perAdapter.Count > 0) total = Math.Min(100, perAdapter.Values.Max());
+            Types = perType.GroupBy(kv => kv.Key.Substring(kv.Key.IndexOf('|') + 1), StringComparer.OrdinalIgnoreCase)
+                           .ToDictionary(x => x.Key, x => Math.Min(100, x.Max(kv => kv.Value)), StringComparer.OrdinalIgnoreCase);
             if (gamePid > 0) game = Math.Min(100, g);
         }
         catch { broken = true; }
@@ -480,6 +547,7 @@ class HwInfo : IDisposable
     DateTime nextTry = DateTime.MinValue;
     public double CpuTemp, CpuPower, GpuTemp, GpuLoad;
     public bool CpuThrottle, GpuThermal, GpuPowerLimit;
+    public List<SensorValue> All = new List<SensorValue>();
 
     public bool Read()
     {
@@ -501,7 +569,14 @@ class HwInfo : IDisposable
                 uint offR = v.ReadUInt32(32), sizeR = v.ReadUInt32(36), numR = v.ReadUInt32(40);
                 if (numR > 20000 || numS > 2000 || sizeR < 316) return Fail();
                 var sensors = new string[numS];
-                for (uint i = 0; i < numS; i++) sensors[i] = Str(v, offS + i * sizeS + 8, 128);
+                var shown = new string[numS];
+                for (uint i = 0; i < numS; i++)
+                {
+                    sensors[i] = Str(v, offS + i * sizeS + 8, 128);
+                    var user = Str(v, offS + i * sizeS + 136, 128);
+                    shown[i] = "HWiNFO · " + (user != "" ? user : sensors[i]);
+                }
+                var all = new List<SensorValue>();
                 bool cpuPkg = false;
                 for (uint i = 0; i < numR; i++)
                 {
@@ -511,6 +586,11 @@ class HwInfo : IDisposable
                     double val = v.ReadDouble(o + 284);
                     string sensor = si < numS ? sensors[si] : "";
                     bool gpuSensor = sensor.StartsWith("GPU", StringComparison.OrdinalIgnoreCase);
+                    if (type != 0 && si < numS)
+                    {
+                        var userLabel = Str(v, o + 140, 128);
+                        all.Add(new SensorValue(shown[si], userLabel != "" ? userLabel : label, val, Str(v, o + 268, 16)));
+                    }
                     if (type == 1 && (label == "CPU Package" || label == "CPU (Tctl/Tdie)" || label == "CPU Die (average)"))
                     { if (!cpuPkg || label != "CPU Die (average)") CpuTemp = val; cpuPkg = true; }
                     else if (type == 1 && double.IsNaN(CpuTemp) && label == "Core Max") CpuTemp = val;
@@ -521,7 +601,8 @@ class HwInfo : IDisposable
                     else if (val > 0 && gpuSensor && label.StartsWith("Performance Limit - Thermal", StringComparison.OrdinalIgnoreCase)) GpuThermal = true;
                     else if (val > 0 && gpuSensor && label.StartsWith("Performance Limit - Power", StringComparison.OrdinalIgnoreCase)) GpuPowerLimit = true;
                 }
-                return !double.IsNaN(CpuTemp) || !double.IsNaN(GpuTemp);
+                All = all;
+                return all.Count > 0;
             }
         }
         catch { return Fail(); }
@@ -538,4 +619,164 @@ class HwInfo : IDisposable
     }
 
     public void Dispose() { if (map != null) { try { map.Dispose(); } catch { } map = null; } }
+}
+
+/// Windows-only sensors for the table (no driver needed): CPU threads and clocks, memory, GPU engines, disks, network, battery.
+class SysSensors
+{
+    readonly string cpuName;
+    readonly Dictionary<string, PerformanceCounter> pc = new Dictionary<string, PerformanceCounter>();
+    readonly HashSet<string> activeNics = new HashSet<string>();
+    DateTime refreshed = DateTime.MinValue, batteryAt = DateTime.MinValue;
+    string[] disks = new string[0], nics = new string[0], cores = new string[0];
+    double baseMhz = double.NaN;
+    List<SensorValue> battery = new List<SensorValue>();
+
+    public SysSensors()
+    {
+        try
+        {
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
+            {
+                cpuName = k == null ? null : (k.GetValue("ProcessorNameString") as string);
+                var mhz = k == null ? null : k.GetValue("~MHz");
+                if (mhz is int) baseMhz = (int)mhz;
+            }
+        }
+        catch { }
+        cpuName = "Процессор: " + (string.IsNullOrEmpty(cpuName) ? "CPU" : System.Text.RegularExpressions.Regex.Replace(cpuName.Trim(), @"\s+", " "));
+    }
+
+    double Next(string cat, string counter, string inst)
+    {
+        string key = cat + "|" + counter + "|" + inst;
+        PerformanceCounter c;
+        try
+        {
+            if (!pc.TryGetValue(key, out c)) { c = new PerformanceCounter(cat, counter, inst, true); c.NextValue(); pc[key] = c; return double.NaN; }
+            return c.NextValue();
+        }
+        catch { pc[key] = null; return double.NaN; }
+    }
+
+    static string[] Instances(string cat)
+    {
+        try { return new PerformanceCounterCategory(cat).GetInstanceNames(); } catch { return new string[0]; }
+    }
+
+    void Refresh()
+    {
+        if ((DateTime.UtcNow - refreshed).TotalSeconds < 15) return;
+        refreshed = DateTime.UtcNow;
+        disks = Instances("PhysicalDisk").Where(i => i != "_Total").OrderBy(i => i).ToArray();
+        nics = Instances("Network Interface").Where(i => i.IndexOf("isatap", StringComparison.OrdinalIgnoreCase) < 0 && i.IndexOf("Teredo", StringComparison.OrdinalIgnoreCase) < 0).ToArray();
+        cores = Instances("Processor Information").Where(i => !i.EndsWith("_Total")).OrderBy(i => i, new CoreOrder()).ToArray();
+        foreach (var k in pc.Where(kv => kv.Value == null).Select(kv => kv.Key).ToList()) pc.Remove(k);
+    }
+
+    class CoreOrder : IComparer<string>
+    {
+        public int Compare(string a, string b)
+        {
+            var x = a.Split(','); var y = b.Split(',');
+            int r = 0;
+            for (int i = 0; i < Math.Min(x.Length, y.Length) && r == 0; i++) { int p, q; r = int.TryParse(x[i], out p) && int.TryParse(y[i], out q) ? p.CompareTo(q) : string.CompareOrdinal(x[i], y[i]); }
+            return r;
+        }
+    }
+
+    public void Collect(List<SensorValue> L, MonSample s, CpuMeter cpu)
+    {
+        Refresh();
+        string g = cpuName;
+        L.Add(new SensorValue(g, "Загрузка общая", s.CpuLoad, "%"));
+        L.Add(new SensorValue(g, "Самое загруженное ядро", s.CpuMaxCore, "%"));
+        L.Add(new SensorValue(g, "Эффективная частота", s.CpuClock, "ГГц"));
+        if (!double.IsNaN(s.CpuTemp)) L.Add(new SensorValue(g, "Температура", s.CpuTemp, "°C"));
+        if (!double.IsNaN(s.CpuPower)) L.Add(new SensorValue(g, "Мощность пакета", s.CpuPower, "Вт"));
+        L.Add(new SensorValue(g, "Троттлинг по температуре", s.CpuThermal ? 1 : 0, "да/нет"));
+        for (int i = 0; i < cpu.Cores.Length; i++) L.Add(new SensorValue(g, "Поток " + i + ": загрузка", cpu.Cores[i], "%"));
+        if (!double.IsNaN(baseMhz))
+            for (int i = 0; i < cores.Length; i++)
+                L.Add(new SensorValue(g, "Поток " + i + ": частота", Next("Processor Information", "% Processor Performance", cores[i]) / 100 * baseMhz / 1000, "ГГц"));
+
+        g = "Память";
+        double total = Benchmark.TotalRamGb();
+        L.Add(new SensorValue(g, "Занято", s.RamUsed, "ГБ"));
+        L.Add(new SensorValue(g, "Свободно", total - s.RamUsed, "ГБ"));
+        L.Add(new SensorValue(g, "Загрузка", s.RamUsed / total * 100, "%"));
+        L.Add(new SensorValue(g, "Выделено (commit)", Next("Memory", "Committed Bytes", "") / 1073741824.0, "ГБ"));
+        L.Add(new SensorValue(g, "Предел выделения", Next("Memory", "Commit Limit", "") / 1073741824.0, "ГБ"));
+        L.Add(new SensorValue(g, "Файл подкачки", Next("Paging File", "% Usage", "_Total"), "%"));
+        L.Add(new SensorValue(g, "Ошибки страниц (с диска)", Next("Memory", "Pages Input/sec", ""), "/с"));
+    }
+
+    static readonly string[][] EngineNames =
+    {
+        new[] { "3D", "3D (игры)" }, new[] { "Compute", "Вычисления" }, new[] { "Copy", "Копирование" },
+        new[] { "VideoDecode", "Видео: декодер" }, new[] { "VideoEncode", "Видео: кодировщик" }, new[] { "VideoProcessing", "Видео: обработка" }
+    };
+
+    public void Collect2(List<SensorValue> L, GpuEngines engines)
+    {
+        foreach (var e in EngineNames)
+        {
+            double v = double.NaN;
+            foreach (var kv in engines.Types) if (kv.Key.StartsWith(e[0], StringComparison.OrdinalIgnoreCase)) v = double.IsNaN(v) ? kv.Value : Math.Max(v, kv.Value);
+            if (!double.IsNaN(v)) L.Add(new SensorValue("Видеокарта: движки Windows", e[1], v, "%"));
+        }
+
+        foreach (var d in disks)
+        {
+            string g = "Диск " + d;
+            double idle = Next("PhysicalDisk", "% Idle Time", d);
+            L.Add(new SensorValue(g, "Активность", double.IsNaN(idle) ? idle : Math.Max(0, 100 - idle), "%"));
+            L.Add(new SensorValue(g, "Чтение", Next("PhysicalDisk", "Disk Read Bytes/sec", d) / 1048576, "МБ/с"));
+            L.Add(new SensorValue(g, "Запись", Next("PhysicalDisk", "Disk Write Bytes/sec", d) / 1048576, "МБ/с"));
+            L.Add(new SensorValue(g, "Время отклика", Next("PhysicalDisk", "Avg. Disk sec/Transfer", d) * 1000, "мс"));
+        }
+
+        foreach (var n in nics)
+        {
+            double rx = Next("Network Interface", "Bytes Received/sec", n), tx = Next("Network Interface", "Bytes Sent/sec", n);
+            if (rx > 0 || tx > 0) activeNics.Add(n);
+            if (!activeNics.Contains(n)) continue;
+            string g = "Сеть: " + n;
+            L.Add(new SensorValue(g, "Загрузка", rx * 8 / 1e6, "Мбит/с"));
+            L.Add(new SensorValue(g, "Отдача", tx * 8 / 1e6, "Мбит/с"));
+        }
+
+        if ((DateTime.UtcNow - batteryAt).TotalSeconds >= 5)
+        {
+            batteryAt = DateTime.UtcNow;
+            battery = Battery();
+        }
+        L.AddRange(battery);
+    }
+
+    static List<SensorValue> Battery()
+    {
+        var l = new List<SensorValue>();
+        try
+        {
+            double full = double.NaN;
+            using (var q = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
+                foreach (System.Management.ManagementObject o in q.Get()) full = Convert.ToDouble(o["FullChargedCapacity"]);
+            using (var q = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT * FROM BatteryStatus"))
+                foreach (System.Management.ManagementObject o in q.Get())
+                {
+                    const string g = "Батарея";
+                    double rem = Convert.ToDouble(o["RemainingCapacity"]), chg = Convert.ToDouble(o["ChargeRate"]), dis = Convert.ToDouble(o["DischargeRate"]);
+                    if (!double.IsNaN(full) && full > 0) l.Add(new SensorValue(g, "Заряд", rem / full * 100, "%"));
+                    l.Add(new SensorValue(g, "Ёмкость сейчас", rem / 1000, "Вт·ч"));
+                    l.Add(new SensorValue(g, "Зарядка", chg / 1000, "Вт"));
+                    l.Add(new SensorValue(g, "Расход", dis / 1000, "Вт"));
+                    l.Add(new SensorValue(g, "Напряжение", Convert.ToDouble(o["Voltage"]) / 1000, "В"));
+                    l.Add(new SensorValue(g, "От сети", Convert.ToBoolean(o["PowerOnline"]) ? 1 : 0, "да/нет"));
+                    break;
+                }
+        }
+        catch { }
+        return l;
+    }
 }

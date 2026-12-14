@@ -1532,8 +1532,9 @@ partial class MainUi
                 Navigate("NavCustomize"); Shot(dir, "customize" + sfx);
                 Navigate("NavNetwork"); DemoNetwork(); Shot(dir, "network" + sfx);
                 Navigate("NavGames"); DemoMonitor(); Shot(dir, "games" + sfx);
-                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(760); Shot(dir, "games-report" + sfx);
-                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(1500); Shot(dir, "games-charts" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(1100); Shot(dir, "games-report" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(1900); Shot(dir, "games-charts" + sfx);
+                ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(4000); Shot(dir, "games-sensors" + sfx);
                 ((ScrollViewer)pages["PageGames"]).ScrollToTop();
                 E<RadioButton>("GamesTabShoot").IsChecked = true; Shot(dir, "games-shooters" + sfx);
                 ((ScrollViewer)pages["PageGames"]).ScrollToVerticalOffset(560); Shot(dir, "games-launch" + sfx);

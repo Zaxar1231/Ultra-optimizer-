@@ -20,7 +20,9 @@ partial class MainUi
     readonly List<MonSample> monSamples = new List<MonSample>();
     readonly Dictionary<string, TextBlock[]> monTiles = new Dictionary<string, TextBlock[]>();
     GameOverlay overlay;
-    bool monStarting;
+    bool monStarting, recording, sensorsVisible, monLoading;
+    int overlayMode, overlayCorner, gameMiss;          // mode: 0 off, 1 only in games, 2 always
+    const string MonKey = @"Software\UltimateOptimizer\Monitor";
 
     void InitGames()
     {
@@ -40,13 +42,94 @@ partial class MainUi
         ClearTiles();
         E<TextBlock>("MonSources").Text = MonitorEngine.PmReady() ? "" :
             "При первом запуске скачаем PresentMon от Intel (1 МБ, открытый код) — он считает FPS по событиям Windows, ничего не внедряя в игру. Безопасно для VAC, Vanguard и FACEIT.";
-        Click("MonStart", StartMonitor);
-        Click("MonStop", () => StopMonitor(true));
+        Click("MonStart", StartRecording);
+        Click("MonStop", () => StopRecording(true));
         Click("MonFolder", () => { Directory.CreateDirectory(MonitorEngine.SessionDir); OpenFolder(MonitorEngine.SessionDir); });
-        E<CheckBox>("MonOverlay").Checked += delegate { if (monitor.Running) ShowOverlay(true); };
-        E<CheckBox>("MonOverlay").Unchecked += delegate { ShowOverlay(false); };
+        Click("MonReset", () => { sensorStats.Clear(); foreach (var r in sensorRows.Values) r.Reset(); });
+        Click("MonHwinfo", ConnectHwinfo);
+        BuildSensorHead();
+
+        // overlay settings (remembered)
+        monLoading = true;
+        try
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(MonKey))
+                if (k != null)
+                {
+                    overlayMode = Math.Max(0, Math.Min(2, Convert.ToInt32(k.GetValue("OverlayMode", 0))));
+                    overlayCorner = Math.Max(0, Math.Min(3, Convert.ToInt32(k.GetValue("OverlayCorner", 0))));
+                    E<CheckBox>("OvDetailed").IsChecked = Convert.ToInt32(k.GetValue("OverlayDetailed", 0)) == 1;
+                }
+        }
+        catch { }
+        var modes = new[] { "OvOff", "OvGames", "OvAlways" };
+        var corners = new[] { "OvTL", "OvTR", "OvBL", "OvBR" };
+        E<RadioButton>(modes[overlayMode]).IsChecked = true;
+        E<RadioButton>(corners[overlayCorner]).IsChecked = true;
+        for (int i = 0; i < modes.Length; i++) { int m = i; E<RadioButton>(modes[i]).Checked += delegate { overlayMode = m; SaveOverlay(); }; }
+        for (int i = 0; i < corners.Length; i++) { int c = i; E<RadioButton>(corners[i]).Checked += delegate { overlayCorner = c; SaveOverlay(); }; }
+        E<CheckBox>("OvDetailed").Checked += delegate { SaveOverlay(); };
+        E<CheckBox>("OvDetailed").Unchecked += delegate { SaveOverlay(); };
+        monLoading = false;
+
+        // the sensor table and live tiles run only while visible (or while the overlay / a recording needs them)
+        E<FrameworkElement>("GamesMonPanel").IsVisibleChanged += delegate
+        {
+            sensorsVisible = E<FrameworkElement>("GamesMonPanel").IsVisible;
+            EnsureMonitor();
+        };
+        root.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, (Action)(() => { if (!screenshotMode) EnsureMonitor(); }));
 
         InitShooters();
+    }
+
+    void SaveOverlay()
+    {
+        if (monLoading) return;
+        try
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(MonKey))
+            {
+                k.SetValue("OverlayMode", overlayMode, RegistryValueKind.DWord);
+                k.SetValue("OverlayCorner", overlayCorner, RegistryValueKind.DWord);
+                k.SetValue("OverlayDetailed", E<CheckBox>("OvDetailed").IsChecked == true ? 1 : 0, RegistryValueKind.DWord);
+            }
+        }
+        catch { }
+        if (overlay != null) { overlay.Corner = overlayCorner; overlay.Detailed = E<CheckBox>("OvDetailed").IsChecked == true; overlay.Place(); }
+        if (overlayMode == 0) ShowOverlay(false);
+        EnsureMonitor();
+        if (overlayMode > 0 && !screenshotMode)
+            Snack(overlayMode == 1 ? "Оверлей появится, когда на переднем плане будет игра" : "Оверлей включён поверх всех окон");
+    }
+
+    /// Starts the engine when something needs it (recording, overlay, visible sensor table) and stops it otherwise.
+    void EnsureMonitor()
+    {
+        if (screenshotMode || monitor == null) return;
+        bool need = recording || overlayMode > 0 || sensorsVisible;
+        if (need && !monitor.Running && !monStarting)
+        {
+            if (!MonitorEngine.PmReady())
+            {
+                monStarting = true;
+                E<TextBlock>("MonSources").Text = "Скачиваю PresentMon…";
+                Background<bool>(false, () => { MonitorEngine.DownloadPm(null); return true; }, (ok, ex) =>
+                {
+                    monStarting = false;
+                    if (ex != null) Snack("PresentMon не скачался (" + ex.Message + ") — FPS не будет, остальное показываем");
+                    if (recording || overlayMode > 0 || sensorsVisible) { monitor.Start(); UpdateSources(); }
+                });
+                return;
+            }
+            monitor.Start();
+            UpdateSources();
+        }
+        else if (!need && monitor.Running)
+        {
+            monitor.Stop();
+            ShowOverlay(false);
+        }
     }
 
     // ------------------------------------------------------------------ live tiles
@@ -87,7 +170,7 @@ partial class MainUi
              s.CpuThermal || s.CpuTemp >= 95);
         Tile("gpu", double.IsNaN(s.GpuLoad) ? "—" : N0(s.GpuLoad) + "%",
              (double.IsNaN(s.GpuClock) ? "" : N0(s.GpuClock) + " МГц") + (double.IsNaN(s.GpuPower) ? "" : " · " + N0(s.GpuPower) + " Вт") + (s.GpuPowerCap ? " · лимит" : ""), false);
-        Tile("gput", Deg(s.GpuTemp), s.GpuThermal ? "троттлинг!" : " ", s.GpuThermal || s.GpuTemp >= 87);
+        Tile("gput", Deg(s.GpuTemp), s.GpuThermal ? "троттлинг!" : double.IsNaN(s.VramUsed) ? " " : "VRAM " + s.VramUsed.ToString("0.0", CultureInfo.CurrentCulture) + " ГБ", s.GpuThermal || s.GpuTemp >= 87);
         double total = Benchmark.TotalRamGb();
         Tile("ram", double.IsNaN(s.RamUsed) ? "—" : s.RamUsed.ToString("0.0", CultureInfo.CurrentCulture) + " ГБ", "из " + Math.Round(total) + " ГБ", s.RamUsed > total * 0.9);
     }
@@ -98,37 +181,20 @@ partial class MainUi
         return game.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? game.Substring(0, game.Length - 4) : game;
     }
 
-    // ------------------------------------------------------------------ start / stop
-    void StartMonitor()
+    // ------------------------------------------------------------------ recording
+    void StartRecording()
     {
-        if (monitor.Running || monStarting) return;
-        if (!MonitorEngine.PmReady())
-        {
-            monStarting = true;
-            E<TextBlock>("MonSources").Text = "Скачиваю PresentMon…";
-            Background<bool>(false, () => { MonitorEngine.DownloadPm(null); return true; }, (ok, ex) =>
-            {
-                monStarting = false;
-                if (ex != null) Snack("PresentMon не скачался (" + ex.Message + ") — FPS не будет, остальное пишем");
-                BeginMonitor();
-            });
-            return;
-        }
-        BeginMonitor();
-    }
-
-    void BeginMonitor()
-    {
+        if (recording) return;
         monSamples.Clear();
-        ClearTiles();
+        monitor.ResetRecording();
+        monitor.Record = true;
+        recording = true;
         E<StackPanel>("MonResult").Visibility = Visibility.Collapsed;
-        monitor.Start();
         E<Button>("MonStart").Visibility = Visibility.Collapsed;
         E<Button>("MonStop").Visibility = Visibility.Visible;
         E<TextBlock>("MonTitle").Text = "Идёт запись · 0:00";
-        E<TextBlock>("MonText").Text = "Запусти игру и играй как обычно — окно можно свернуть. FPS считается для игры, которая сейчас на переднем плане. Оверлей виден в оконном и полноэкранном-без-рамки режимах; в эксклюзивном полноэкранном Windows его прячет — запись при этом всё равно идёт.";
-        if (E<CheckBox>("MonOverlay").IsChecked == true) ShowOverlay(true);
-        UpdateSources();
+        E<TextBlock>("MonText").Text = "Запусти игру и играй как обычно — окно можно свернуть. FPS считается для игры, которая сейчас на переднем плане. Чтобы видеть цифры прямо в игре, включи оверлей ниже.";
+        EnsureMonitor();
     }
 
     void UpdateSources()
@@ -138,45 +204,243 @@ partial class MainUi
         parts.Add("видеокарта: " + (monitor.GpuSource != "" ? monitor.GpuSource : "нет данных"));
         parts.Add("температуры: " + (monitor.TempSource == "HWiNFO" ? "HWiNFO" : monitor.TempSource == "ACPI" ? "датчик ACPI (примерно)" : "только GPU NVIDIA"));
         string text = "Источники — " + string.Join(", ", parts) + ".";
-        if (monitor.TempSource != "HWiNFO")
-            text += " Для точной температуры процессора запусти HWiNFO (Настройки → «Shared Memory Support») — подхватим автоматически.";
         if (monitor.Error != null) text += " " + monitor.Error;
         E<TextBlock>("MonSources").Text = text;
+        E<TextBlock>("MonSensorHint").Text = monitor.TempSource == "HWiNFO"
+            ? "Все датчики HWiNFO подключены: температуры ядер, напряжения, вентиляторы, лимиты мощности. Нажми на заголовок группы, чтобы свернуть её."
+            : "Windows отдаёт загрузку, частоты, память, диски, сеть, батарею и видеокарту NVIDIA. Температуры ядер, напряжения и вентиляторы читаются только драйвером — нажми «Подключить HWiNFO», и они появятся здесь.";
+        E<Button>("MonHwinfo").Visibility = monitor.TempSource == "HWiNFO" ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void OnMonSample(MonSample s)
     {
         if (!monitor.Running) return;
-        monSamples.Add(s);
-        FillTiles(s);
-        if (overlay != null) overlay.Update(s);
-        var t = TimeSpan.FromSeconds(s.T);
-        E<TextBlock>("MonTitle").Text = "Идёт запись · " + (int)t.TotalMinutes + ":" + t.Seconds.ToString("00") + (string.IsNullOrEmpty(s.Game) ? "" : " · " + Short(s.Game));
-        if (monSamples.Count % 5 == 1) UpdateSources();
+        if (E<FrameworkElement>("GamesMonPanel").IsVisible) { FillTiles(s); UpdateSensors(s.Sensors); }
+        UpdateOverlay(s);
+        if (recording)
+        {
+            s.T = monSamples.Count;
+            monSamples.Add(s);
+            var t = TimeSpan.FromSeconds(s.T);
+            E<TextBlock>("MonTitle").Text = "Идёт запись · " + (int)t.TotalMinutes + ":" + t.Seconds.ToString("00") + (string.IsNullOrEmpty(s.Game) ? "" : " · " + Short(s.Game));
+        }
+        if ((int)s.T % 5 == 1 || monSamples.Count == 1) UpdateSources();
     }
 
-    void StopMonitor(bool show)
+    void UpdateOverlay(MonSample s)
     {
-        if (!monitor.Running) return;
-        monitor.Stop();
-        ShowOverlay(false);
+        gameMiss = s.GameInFront ? 0 : Math.Min(gameMiss + 1, 100);
+        bool show = overlayMode == 2 || (overlayMode == 1 && gameMiss < 3);   // "only in games": hide 3 s after the game leaves the foreground
+        if (!show) { if (overlay != null && overlay.IsVisible) overlay.Hide(); return; }
+        ShowOverlay(true);
+        if (overlay == null) return;
+        if (!overlay.IsVisible) overlay.Show();
+        overlay.Update(s);
+    }
+
+    void StopRecording(bool show)
+    {
+        if (!recording) return;
+        recording = false;
+        monitor.Record = false;
         E<Button>("MonStart").Visibility = Visibility.Visible;
         E<Button>("MonStop").Visibility = Visibility.Collapsed;
         E<TextBlock>("MonTitle").Text = "Запусти запись и играй";
         E<TextBlock>("MonText").Text = "Каждую секунду пишем FPS, загрузку и частоты процессора и видеокарты, температуры. После игры покажем графики и объясним, отчего были просадки.";
+        var frames = monitor.RecordedFrames();
+        EnsureMonitor();
         if (!show) return;
         string file = null;
         try { if (monSamples.Count > 0) file = MonitorEngine.SaveCsv(monSamples); } catch { }
-        ShowMonResult(monSamples, monitor.FrameTimes.ToArray(), file);
+        ShowMonResult(monSamples, frames, file);
     }
 
     /// Called when the window closes.
-    void ShutdownMonitor() { try { if (monitor != null) StopMonitor(false); } catch { } }
+    void ShutdownMonitor()
+    {
+        try
+        {
+            recording = false; overlayMode = 0; sensorsVisible = false;
+            ShowOverlay(false);
+            if (monitor != null && monitor.Running) monitor.Stop();
+        }
+        catch { }
+    }
 
     void ShowOverlay(bool on)
     {
-        if (on && overlay == null && !screenshotMode) { overlay = new GameOverlay(); overlay.Show(); }
+        if (on && overlay == null && !screenshotMode)
+        {
+            overlay = new GameOverlay { Corner = overlayCorner, Detailed = E<CheckBox>("OvDetailed").IsChecked == true };
+            overlay.Show();
+        }
         else if (!on && overlay != null) { overlay.Close(); overlay = null; }
+    }
+
+    // ------------------------------------------------------------------ HWiNFO-like sensor table
+    class SensorRow
+    {
+        public TextBlock Cur, Min, Max, Avg;
+        public string Unit;
+        double min = double.NaN, max = double.NaN, sum; int n;
+        public void Reset() { min = max = double.NaN; sum = 0; n = 0; Min.Text = Max.Text = Avg.Text = ""; }
+        public void Set(double v)
+        {
+            Cur.Text = Fmt(v, Unit);
+            if (double.IsNaN(v) || double.IsInfinity(v)) return;
+            if (!(v >= min)) min = v;
+            if (!(v <= max)) max = v;
+            sum += v; n++;
+            Min.Text = Fmt(min, Unit); Max.Text = Fmt(max, Unit); Avg.Text = Fmt(sum / n, Unit);
+        }
+    }
+
+    readonly Dictionary<string, SensorRow> sensorRows = new Dictionary<string, SensorRow>();
+    readonly Dictionary<string, StackPanel> sensorGroups = new Dictionary<string, StackPanel>();
+    readonly HashSet<string> sensorStats = new HashSet<string>();
+    readonly HashSet<string> collapsedGroups = new HashSet<string>();
+
+    static string Fmt(double v, string unit)
+    {
+        if (double.IsNaN(v) || double.IsInfinity(v)) return "—";
+        if (unit == "да/нет" || unit == "Yes/No") return v > 0 ? "да" : "нет";
+        double a = Math.Abs(v);
+        string f = unit == "ГГц" || unit == "В" || unit == "V" ? "0.00" : unit == "°C" || unit == "%" || unit == "МГц" || unit == "MHz" || unit == "RPM" || unit == "" ? "0" : a >= 100 ? "0" : a >= 10 ? "0.0" : "0.00";
+        return v.ToString(f, CultureInfo.CurrentCulture) + (unit == "" ? "" : " " + unit);
+    }
+
+    static Grid SensorGrid()
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < 4; i++) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
+        return g;
+    }
+
+    TextBlock Cell(Grid g, int col, string text, string brush, bool bold)
+    {
+        var t = new TextBlock { Text = text, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+                                TextAlignment = col == 0 ? TextAlignment.Left : TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        if (col > 0) t.FontFamily = (FontFamily)Res("MonoFont");
+        t.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        Grid.SetColumn(t, col);
+        g.Children.Add(t);
+        return t;
+    }
+
+    void BuildSensorHead()
+    {
+        var head = E<Grid>("MonSensorHead");
+        var g = SensorGrid();
+        string[] names = { "Датчик", "Текущее", "Мин.", "Макс.", "Среднее" };
+        for (int i = 0; i < 5; i++) Cell(g, i, names[i], "OnSurfaceVariant", true).FontFamily = (FontFamily)Res("TextFont");
+        head.Children.Add(g);
+    }
+
+    void UpdateSensors(List<SensorValue> list)
+    {
+        if (list == null) return;
+        var host = E<StackPanel>("MonSensors");
+        foreach (var v in list)
+        {
+            StackPanel body;
+            if (!sensorGroups.TryGetValue(v.Group, out body))
+            {
+                string group = v.Group;
+                var head = new Border { Padding = new Thickness(20, 10, 16, 8), Cursor = System.Windows.Input.Cursors.Hand };
+                head.SetResourceReference(Border.BackgroundProperty, "SurfaceContainer");
+                var hp = new DockPanel();
+                var arrow = new TextBlock { Text = "", FontFamily = iconFont, FontSize = 11, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+                arrow.SetResourceReference(TextBlock.ForegroundProperty, "OnSurfaceVariant");
+                var title = new TextBlock { Text = group, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+                title.SetResourceReference(TextBlock.ForegroundProperty, "Primary");
+                hp.Children.Add(arrow); hp.Children.Add(title);
+                head.Child = hp;
+                body = new StackPanel { Margin = new Thickness(20, 2, 16, 6) };
+                var b = body;
+                if (collapsedGroups.Contains(group)) { b.Visibility = Visibility.Collapsed; arrow.Text = ""; }
+                head.MouseLeftButtonUp += delegate
+                {
+                    bool hide = b.Visibility == Visibility.Visible;
+                    b.Visibility = hide ? Visibility.Collapsed : Visibility.Visible;
+                    arrow.Text = hide ? "" : "";
+                    if (hide) collapsedGroups.Add(group); else collapsedGroups.Remove(group);
+                };
+                host.Children.Add(head);
+                host.Children.Add(body);
+                sensorGroups[group] = body;
+            }
+            string key = v.Group + "|" + v.Name;
+            SensorRow row;
+            if (!sensorRows.TryGetValue(key, out row))
+            {
+                var g = SensorGrid();
+                g.Margin = new Thickness(21, 3, 0, 3);
+                Cell(g, 0, v.Name, "OnSurface", false);
+                row = new SensorRow { Unit = v.Unit, Cur = Cell(g, 1, "", "OnSurface", true), Min = Cell(g, 2, "", "OnSurfaceVariant", false),
+                                      Max = Cell(g, 3, "", "OnSurfaceVariant", false), Avg = Cell(g, 4, "", "OnSurfaceVariant", false) };
+                body.Children.Add(g);
+                sensorRows[key] = row;
+            }
+            row.Set(v.Value);
+        }
+    }
+
+    /// HWiNFO: start it with Shared Memory on (installs through winget if missing). Its sensors then appear in the table.
+    void ConnectHwinfo()
+    {
+        string exe = new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }
+            .Select(d => Path.Combine(d, @"HWiNFO64\HWiNFO64.exe")).FirstOrDefault(File.Exists);
+        if (exe == null)
+        {
+            Dialog("", "Установить HWiNFO?",
+                "HWiNFO — бесплатная программа, которая читает все датчики: температуры ядер, напряжения, вентиляторы. Поставим её через winget (официальный пакет REALiX.HWiNFO), включим общий доступ к датчикам и запустим свёрнутой.",
+                "Установить", () =>
+                {
+                    Snack("Устанавливаю HWiNFO через winget…");
+                    Background<string>(false, () =>
+                    {
+                        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("winget",
+                            "install -e --id REALiX.HWiNFO --silent --accept-package-agreements --accept-source-agreements") { UseShellExecute = false, CreateNoWindow = true });
+                        if (p != null) p.WaitForExit(300000);
+                        return new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }
+                            .Select(d => Path.Combine(d, @"HWiNFO64\HWiNFO64.exe")).FirstOrDefault(File.Exists);
+                    }, (path, ex) =>
+                    {
+                        if (path == null) { Snack("Не получилось поставить через winget — скачай HWiNFO с hwinfo.com", "Открыть", () => Program.Open("https://www.hwinfo.com/download/")); return; }
+                        StartHwinfo(path);
+                    });
+                }, false);
+            return;
+        }
+        StartHwinfo(exe);
+    }
+
+    void StartHwinfo(string exe)
+    {
+        try
+        {
+            // HWiNFO64.INI next to the exe: sensors-only mode, shared memory on, start minimized
+            string ini = Path.ChangeExtension(exe, ".INI");
+            var lines = File.Exists(ini) ? File.ReadAllLines(ini).ToList() : new List<string> { "[Settings]" };
+            int sec = lines.FindIndex(l => l.Trim().Equals("[Settings]", StringComparison.OrdinalIgnoreCase));
+            if (sec < 0) { lines.Insert(0, "[Settings]"); sec = 0; }
+            foreach (var kv in new[] { "SensorsOnly=1", "SensorsSM=1", "MinimalizeSensors=1", "MinimalizeMainWnd=1", "ShowWelcomeAndProgress=0" })
+            {
+                string name = kv.Substring(0, kv.IndexOf('=') + 1);
+                int i = lines.FindIndex(sec, l => l.StartsWith(name, StringComparison.OrdinalIgnoreCase));
+                if (i >= 0) lines[i] = kv; else lines.Insert(sec + 1, kv);
+            }
+            File.WriteAllLines(ini, lines);
+            if (System.Diagnostics.Process.GetProcessesByName("HWiNFO64").Length > 0)
+                Snack("HWiNFO уже запущен: включи в его настройках «Shared Memory Support» или перезапусти его — настройка уже записана");
+            else
+            {
+                System.Diagnostics.Process.Start(exe);
+                Snack("HWiNFO запущен свёрнутым — датчики появятся в таблице через несколько секунд");
+            }
+        }
+        catch (Exception e) { Snack("Не удалось запустить HWiNFO: " + e.Message); }
     }
 
     // ------------------------------------------------------------------ results
@@ -433,6 +697,31 @@ partial class MainUi
         }
         E<TextBlock>("CsStatus").Text = "CS2 найдена: D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg";
         RefreshCsNow();
+        var demo = new List<SensorValue>();
+        Action<string, string, double, string> d = (g, n, v, u) => demo.Add(new SensorValue(g, n, v, u));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            demo.Clear();
+            double k = pass == 0 ? 0.9 : 1.05;
+            d("Игра: cs2.exe", "FPS", 204 * k, ""); d("Игра: cs2.exe", "1% low (20 с)", 141 * k, ""); d("Игра: cs2.exe", "Время кадра", 4.9 / k, "мс");
+            d("Процессор: 11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz", "Загрузка общая", 43 * k, "%");
+            d("Процессор: 11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz", "Эффективная частота", 4.21 * k, "ГГц");
+            d("Процессор: 11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz", "Мощность пакета", 58 * k, "Вт");
+            d("Память", "Занято", 11.4 * k, "ГБ"); d("Память", "Загрузка", 48 * k, "%");
+            d("Видеокарта: NVIDIA GeForce RTX 3060 Laptop GPU", "Температура", 71 * k, "°C");
+            d("Видеокарта: NVIDIA GeForce RTX 3060 Laptop GPU", "Загрузка ядра", 82 * k, "%");
+            d("Видеокарта: NVIDIA GeForce RTX 3060 Laptop GPU", "Частота ядра", 1702 * k, "МГц");
+            d("Видеокарта: NVIDIA GeForce RTX 3060 Laptop GPU", "Мощность", 93 * k, "Вт");
+            d("Видеокарта: NVIDIA GeForce RTX 3060 Laptop GPU", "Видеопамять занято", 3.9 * k, "ГБ");
+            d("HWiNFO · CPU [#0]: Intel Core i7-11800H: DTS", "Core Max", 88 * k, "°C");
+            d("HWiNFO · CPU [#0]: Intel Core i7-11800H: DTS", "CPU Package", 86 * k, "°C");
+            d("HWiNFO · CPU [#0]: Intel Core i7-11800H: DTS", "Core Thermal Throttling", pass, "Yes/No");
+            d("HWiNFO · CPU [#0]: Intel Core i7-11800H: Enhanced", "IA Cores Power", 51 * k, "W");
+            d("HWiNFO · CPU [#0]: Intel Core i7-11800H: Enhanced", "VID", 1.21 * k, "V");
+            UpdateSensors(demo);
+        }
+        E<TextBlock>("MonSensorHint").Text = "Все датчики HWiNFO подключены: температуры ядер, напряжения, вентиляторы, лимиты мощности. Нажми на заголовок группы, чтобы свернуть её.";
+        E<Button>("MonHwinfo").Visibility = Visibility.Collapsed;
         monitor.TempSource = "HWiNFO"; monitor.GpuSource = "nvidia-smi"; monitor.FpsSource = "PresentMon " + MonitorEngine.PmVersion;
         FillTiles(l[300]);
         E<TextBlock>("MonSources").Text = "Источники — FPS: PresentMon " + MonitorEngine.PmVersion + ", видеокарта: nvidia-smi, температуры: HWiNFO.";
@@ -660,11 +949,13 @@ partial class MainUi
     }
 }
 
-/// Small click-through, always-on-top FPS / temperature panel in the top-left corner.
+/// Small click-through, always-on-top FPS / load / temperature panel in a screen corner.
 class GameOverlay : Window
 {
     readonly TextBlock text;
     IntPtr hwnd;
+    public int Corner;          // 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
+    public bool Detailed;
 
     public GameOverlay()
     {
@@ -679,6 +970,15 @@ class GameOverlay : Window
             hwnd = new WindowInteropHelper(this).Handle;
             SetWindowLong(hwnd, -20, GetWindowLong(hwnd, -20) | 0x20 | 0x80000 | 0x80 | 0x08000000);   // TRANSPARENT | LAYERED | TOOLWINDOW | NOACTIVATE
         };
+        SizeChanged += delegate { Place(); };
+    }
+
+    /// Corner of the primary screen (whole screen, not the work area: games cover the taskbar).
+    public void Place()
+    {
+        double w = SystemParameters.PrimaryScreenWidth, h = SystemParameters.PrimaryScreenHeight, m = 8;
+        Left = Corner == 1 || Corner == 3 ? w - ActualWidth - m : m;
+        Top = Corner >= 2 ? h - ActualHeight - m : m;
     }
 
     static readonly Brush Hot = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B)), Dim = new SolidColorBrush(Color.FromRgb(0xB8, 0xB8, 0xB8)),
@@ -687,15 +987,34 @@ class GameOverlay : Window
     public void Update(MonSample s)
     {
         text.Inlines.Clear();
-        Func<double, string> n = v => double.IsNaN(v) ? "—" : Math.Round(v).ToString(CultureInfo.InvariantCulture);
+        var inv = CultureInfo.InvariantCulture;
+        Func<double, string> n = v => double.IsNaN(v) || double.IsInfinity(v) ? "—" : Math.Round(v).ToString(inv);
         Action<string, Brush> add = (t, b) => text.Inlines.Add(new Run(t) { Foreground = b ?? Brushes.White });
-        add("FPS ", Dim); add(n(s.Fps).PadRight(4), Fps); add("  1% ", Dim); add(n(s.Low1), null);
-        add("\nCPU ", Dim); add((n(s.CpuLoad) + "%").PadRight(5), null);
+        bool game = !double.IsNaN(s.Fps);
+        if (game)
+        {
+            add("FPS ", Dim); add(n(s.Fps).PadRight(4), Fps); add("  1% ", Dim); add(n(s.Low1), null);
+            if (Detailed) { add("  " + (1000 / s.Fps).ToString("0.0", inv) + "ms", Dim); }
+            add("\n", null);
+        }
+        add("CPU ", Dim); add((n(s.CpuLoad) + "%").PadRight(5), null);
         add(" " + n(s.CpuTemp) + "°", s.CpuThermal || s.CpuTemp >= 95 ? Hot : null);
-        if (!double.IsNaN(s.CpuClock)) add("  " + s.CpuClock.ToString("0.0", CultureInfo.InvariantCulture) + "GHz", Dim);
+        if (Detailed)
+        {
+            if (!double.IsNaN(s.CpuClock)) add("  " + s.CpuClock.ToString("0.0", inv) + "GHz", Dim);
+            if (!double.IsNaN(s.CpuPower)) add("  " + n(s.CpuPower) + "W", Dim);
+            add("  max " + n(s.CpuMaxCore) + "%", Dim);
+        }
         add("\nGPU ", Dim); add((n(s.GpuLoad) + "%").PadRight(5), null);
         add(" " + n(s.GpuTemp) + "°", s.GpuThermal || s.GpuTemp >= 87 ? Hot : null);
-        if (!double.IsNaN(s.GpuClock)) add("  " + n(s.GpuClock) + "MHz", Dim);
+        if (Detailed)
+        {
+            if (!double.IsNaN(s.GpuClock)) add("  " + n(s.GpuClock) + "MHz", Dim);
+            if (!double.IsNaN(s.GpuPower)) add("  " + n(s.GpuPower) + "W", s.GpuPowerCap ? Hot : Dim);
+            if (!double.IsNaN(s.VramUsed)) add("\nVRAM ", Dim);
+            if (!double.IsNaN(s.VramUsed)) add(s.VramUsed.ToString("0.0", inv) + "/" + s.VramTotal.ToString("0", inv) + "GB", null);
+            add("\nRAM  ", Dim); add(s.RamUsed.ToString("0.0", inv) + "/" + Math.Round(Benchmark.TotalRamGb()).ToString(inv) + "GB", null);
+        }
         if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // stay above the game
     }
 
