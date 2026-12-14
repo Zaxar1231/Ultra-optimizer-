@@ -257,7 +257,6 @@
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
                     <Grid x:Name="Row" Background="Transparent">
-                        <Border x:Name="RowState" Background="{DynamicResource OnSurface}" Opacity="0"/>
                         <Grid Margin="{TemplateBinding Padding}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -271,7 +270,6 @@
                                     <Grid.RenderTransform>
                                         <TranslateTransform X="0"/>
                                     </Grid.RenderTransform>
-                                    <Ellipse x:Name="Halo" Fill="{DynamicResource OnSurface}" Opacity="0"/>
                                     <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="{DynamicResource Outline}"/>
                                     <TextBlock x:Name="Check" Text="&#xE73E;" FontFamily="{StaticResource IconFont}" FontSize="12"
                                                HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -287,7 +285,6 @@
                             <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource OnPrimary}"/>
                             <Setter TargetName="Thumb" Property="Width" Value="24"/>
                             <Setter TargetName="Thumb" Property="Height" Value="24"/>
-                            <Setter TargetName="Halo" Property="Fill" Value="{DynamicResource Primary}"/>
                             <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
                             <Trigger.EnterActions>
                                 <BeginStoryboard>
@@ -307,9 +304,15 @@
                             </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Halo" Property="Opacity" Value="0.08"/>
-                            <Setter TargetName="RowState" Property="Opacity" Value="0.04"/>
+                            <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource OnSurfaceVariant}"/>
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsMouseOver" Value="True"/>
+                                <Condition Property="IsChecked" Value="True"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource PrimaryContainer}"/>
+                        </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.38"/>
                         </Trigger>
